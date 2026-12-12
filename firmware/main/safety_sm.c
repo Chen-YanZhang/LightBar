@@ -130,6 +130,7 @@ static void nvs_save(void)
     lightbar_out_get_tuning(&t);
     nvs_set_blob(h, "tune", &t, sizeof(t));
     nvs_set_u8(h, "ledb", rgb_status_get_brightness());
+    nvs_set_u8(h, "ledq", rgb_status_get_quiet() ? 1 : 0);
     nvs_set_u8(h, "cur", lightbar_out_current_code());
     lb_target_t lt;
     lightbar_out_get(&lt);
@@ -166,6 +167,11 @@ static void nvs_load(void)
         uint8_t ledb = 0;
         if (nvs_get_u8(h, "ledb", &ledb) == ESP_OK) {
             rgb_status_set_brightness(ledb);
+        }
+        uint8_t ledq = 0;
+        if (nvs_get_u8(h, "ledq", &ledq) == ESP_OK) {
+            rgb_status_set_quiet(ledq != 0); /* repaints; nvs_load runs before
+                                                the monitor task starts polling */
         }
         lb_tuning_t t;
         size_t tsz = sizeof(t);

@@ -44,3 +44,19 @@ CONFIG_ENABLE_OTA_REQUESTOR=y
 # live in main/chip_project_config.h; hardware version number 1 = PCB3_3 engineering sample.
 CONFIG_CHIP_PROJECT_CONFIG="main/chip_project_config.h"
 CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION=1
+
+# Commissionable mDNS TXT fields: "dt" device type id. 268 = 0x010C Color
+# Temperature Light, must equal the endpoint descriptor device type; nn node
+# name comes from chip_project_config.h. Lets commissioners show a proper
+# name/icon before pairing. (See chip_project_config.h for the nn part.)
+CONFIG_ENABLE_COMMISSIONABLE_DEVICE_TYPE=y
+CONFIG_DEVICE_TYPE=268
+
+# One mDNS stack for everything. n = CHIP uses the IDF mdns component instead
+# of its own minimal server, which lets wifi_prov.c delegate a second hostname
+# ("lightbar-xxxx.local") and advertise _http._tcp on the SAME server - two
+# mDNS implementations cannot share UDP 5353.
+CONFIG_USE_MINIMAL_MDNS=n
+# Compile-time fallback only: the real name is set per unit at runtime from
+# the eFuse MAC (esp_netif_set_hostname in wifi_prov_init).
+CONFIG_LWIP_LOCAL_HOSTNAME="lightbar"

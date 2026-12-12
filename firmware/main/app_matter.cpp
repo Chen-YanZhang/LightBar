@@ -551,7 +551,13 @@ esp_err_t lb_matter_setup_code(char *manual, size_t manual_len, char *qr, size_t
     payload.vendorID = 0xFFF1;
     payload.productID = 0x8000;
     payload.commissioningFlow = chip::CommissioningFlow::kStandard;
-    payload.rendezvousInformation.SetValue(chip::RendezvousInformationFlags(chip::RendezvousInformationFlag::kBLE));
+    /* Rendezvous capability as advertised in the QR/manual code: this device
+     * is commissioned over IP (mDNS _matterc._udp) only. Bluetooth is not
+     * even compiled in (CONFIG_BT_ENABLED is off) and our SoftAP is a plain
+     * web provisioning portal, not Matter SoftAP - claiming BLE would only
+     * make commissioners run a discovery that cannot possibly work first.
+     * kOnNetwork is the truth: it is exactly the path HA has used twice. */
+    payload.rendezvousInformation.SetValue(chip::RendezvousInformationFlags(chip::RendezvousInformationFlag::kOnNetwork));
     payload.discriminator.SetLongValue(disc);
     payload.setUpPINCode = passcode;
 

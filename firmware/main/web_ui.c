@@ -142,7 +142,7 @@ static esp_err_t h_status(httpd_req_t *req)
     uint8_t sf_w = safety_sm_string_faults(0, &sk_w);
     uint8_t sf_c = safety_sm_string_faults(1, &sk_c);
 
-    char buf[1200];
+    char buf[1400];
     int n = snprintf(buf, sizeof(buf),
                      "{\"version\":\"%s\",\"build\":\"%s\",\"state\":\"%s\","
                      "\"temp\":%.2f,\"temp_valid\":%d,\"heap\":%u,\"uptime\":%.0f,"
@@ -153,7 +153,8 @@ static esp_err_t h_status(httpd_req_t *req)
                      "\"auto\":{\"on\":%d,\"mireds\":%u,\"elev\":%.1f},"
                      "\"fsm\":[%u,%u],\"driver\":\"%s\",\"level_cap\":%u,"
                      "\"current_code\":%u,\"chips_ack\":%d,\"ip\":\"%s\","
-                     "\"ap_active\":%d,\"commissioned\":%d,\"led_brightness\":%u,"
+                     "\"ap_active\":%d,\"commissioned\":%d,\"led_brightness\":%u,\"led_quiet\":%d,"
+                     "\"hostname\":\"%s\",\"url\":\"http://%s.local/\","
                      "\"strings\":{\"n\":%d,\"warm\":{\"fault\":%u,\"kind\":%u},\"cold\":{\"fault\":%u,\"kind\":%u}},"
                      "\"reprobe\":%d,"
                      "\"rev\":\"%s\",\"hw\":{\"warm\":{\"mode\":%u,\"strings\":%u,\"boost_khz\":%u,\"pwm_hz\":%u,\"invstring\":%d},"
@@ -176,6 +177,8 @@ static esp_err_t h_status(httpd_req_t *req)
                      (unsigned)(lightbar_out_current_code() << 4), ack, ip,
                      (int)wifi_prov_ap_active(), (int)lb_matter_commissioned(),
                      (unsigned)rgb_status_get_brightness(),
+                      (int)rgb_status_get_quiet(),
+                     wifi_prov_hostname(), wifi_prov_hostname(),
                      CONFIG_LB_STRINGS_PER_CHIP, (unsigned)sf_w, (unsigned)sk_w, (unsigned)sf_c, (unsigned)sk_c,
                      (int)LB_REPROBE_SUPPORTED, LB_REV_NAME,
                      hw[0].mode_sel, hw_strings(hw[0].string_cfg), BOOST_KHZ[hw[0].boost_freq_sel], PWM_HZ[hw[0].pwm_freq_sel], hw_inv[0],
@@ -573,10 +576,11 @@ static esp_err_t h_prov_get(httpd_req_t *req)
     bool have_code = (lb_matter_setup_code(manual, sizeof(manual), qr, sizeof(qr)) == ESP_OK);
     char buf[460];
     int n = snprintf(buf, sizeof(buf),
-                     "{\"state\":\"%s\",\"ap_active\":%d,\"ap_ssid\":\"%s\",\"ap_pass\":\"%s\",\"ip\":\"%s\","
+                     "{\"state\":\"%s\",\"ap_active\":%d,\"ap_ssid\":\"%s\",\"ip\":\"%s\","
+                     "\"hostname\":\"%s\",\"url\":\"http://%s.local/\","
                      "\"has_ip\":%d,\"manual_code\":\"%s\",\"qr\":\"%s\",\"commissioned\":%d}",
                      wifi_prov_state_name(), (int)wifi_prov_ap_active(), wifi_prov_ap_ssid(),
-                     wifi_prov_ap_pass(), ip,
+                     ip, wifi_prov_hostname(), wifi_prov_hostname(),
                      (int)has_ip, have_code ? manual : "", have_code ? qr : "",
                      (int)lb_matter_commissioned());
     httpd_resp_set_type(req, "application/json");
@@ -752,23 +756,36 @@ static esp_err_t h_factory_reset(httpd_req_t *req)
     return r;
 }
 
-/* Status LED brightness 0..255, persisted. POST brightness=N; GET-less: the
- * current value is in /api/status as led_brightness. */
+/* Status LED settings, persisted: POST brightness=0-255 and/or quiet=0|1
+ * (quiet = normal running keeps the LED dark, only events light it).
+ * Current values live in /api/status as led_brightness / led_quiet. */
 static esp_err_t h_led(httpd_req_t *req)
 {
-    char body[48];
+    char body[64];
     (void)read_small_body(req, body, sizeof(body));
     char v[8];
+    bool changed = false;
     if (form_get(body, "brightness", v, sizeof(v))) {
         int b = atoi(v);
         if (b < 0) b = 0;
         if (b > 255) b = 255;
         rgb_status_set_brightness((uint8_t)b);
-        safety_sm_save_settings();
+        changed = true;
         ESP_LOGI(TAG, "status LED brightness -> %d", b);
     }
-    char buf[48];
-    int n = snprintf(buf, sizeof(buf), "{\"brightness\":%u}", (unsigned)rgb_status_get_brightness());
+    if (form_get(body, "quiet", v, sizeof(v))) {
+        bool q = atoi(v) != 0;
+        rgb_status_set_quiet(q); /* repaints now, not at the next 1 Hz tick */
+        changed = true;
+        evlog("led", "quiet mode %s", q ? "on (normal running stays dark)" : "off");
+        ESP_LOGW(TAG, "status LED quiet -> %d", (int)q);
+    }
+    if (changed) {
+        safety_sm_save_settings(); /* "ledb" + "ledq" travel together */
+    }
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "{\"brightness\":%u,\"quiet\":%d}",
+                     (unsigned)rgb_status_get_brightness(), (int)rgb_status_get_quiet());
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
 }

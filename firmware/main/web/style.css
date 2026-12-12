@@ -1,6 +1,8 @@
 /* Visual system ported from the WaterMonitor web-OTA page: Apple-ish light
- * surface, 20px cards, SF/PingFang stack, blue #0071e3 accent, dark mode via
- * prefers-color-scheme. Only the components this device needs are kept. */
+ * surface, 20px cards, SF/PingFang stack, blue #0071e3 accent. Theme is
+ * attribute-driven: html[data-theme="light|dark"], chosen by the header
+ * sun/moon button (localStorage) else system auto - see the inline script
+ * in index.html. Only the components this device needs are kept. */
 :root{
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
   color:#1d1d1f;background:#f5f5f7;font-size:16px;line-height:1.55;
@@ -17,6 +19,15 @@ header{display:flex;align-items:center;justify-content:space-between;padding-bot
 .brand strong{font-size:16px;letter-spacing:-.5px}
 .brand div span{display:block;color:var(--muted);font-size:14px}
 .secure{font-size:14px;color:#656569;border:1px solid var(--line);padding:5px 11px;border-radius:20px}
+.head-right{display:flex;align-items:center;gap:10px}
+/* theme switch: sun shown while dark (tap = go light), moon while light */
+.icon-btn{width:34px;height:34px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;
+  background:var(--card);border:1px solid var(--line);border-radius:10px;color:var(--muted);cursor:pointer;padding:0}
+.icon-btn:hover{color:var(--blue);border-color:var(--blue)}
+.icon-btn:focus-visible{outline:3px solid #0071e330}
+.icon-btn .i-sun{display:none}
+html[data-theme="dark"] .icon-btn .i-sun{display:block}
+html[data-theme="dark"] .icon-btn .i-moon{display:none}
 
 .hero{text-align:center;padding:30px 0 27px}
 .eyebrow{font-size:15px;letter-spacing:1px;color:var(--muted)}
@@ -123,9 +134,7 @@ input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;bac
 input[type=range]:disabled{opacity:.45}
 .warn-box{font-size:14px;line-height:1.7;margin:0 0 14px;padding:12px 14px;border-radius:11px;
   background:#fff4e5;border:1px solid #f0dcbe;color:#8a5a12}
-@media(prefers-color-scheme:dark){
-  .warn-box{background:#3a2e18;border-color:#5a4626;color:#e2bd76}
-}
+html[data-theme="dark"] .warn-box{background:#3a2e18;border-color:#5a4626;color:#e2bd76}
 .kv{margin:0}
 .kv div{display:flex;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
 .kv div:last-child{border-bottom:0}
@@ -164,12 +173,10 @@ table.regs td:nth-child(4){color:var(--muted);white-space:normal}
 .technic{padding:8px 4px 0;font-size:14px;color:var(--muted)}
 .technic summary{color:#6e6e73;font-size:15px;cursor:pointer}
 .technic p{word-break:break-all}
-@media(prefers-color-scheme:dark){
-  #pass,#ssid-manual{border-color:#48484e}
-  .net{background:#27272a}
-  .bars i{background:#48484e}
-  .switch .knob{background:#3a3a3e}
-}
+html[data-theme="dark"] #pass,html[data-theme="dark"] #ssid-manual{border-color:#48484e}
+html[data-theme="dark"] .net{background:#27272a}
+html[data-theme="dark"] .bars i{background:#48484e}
+html[data-theme="dark"] .switch .knob{background:#3a3a3e}
 
 @media(max-width:560px){
   main{padding:18px 16px 30px}
@@ -186,21 +193,22 @@ table.regs td:nth-child(4){color:var(--muted);white-space:normal}
   .small-status{font-size:12px}
 }
 
-@media(prefers-color-scheme:dark){
-  :root{background:#101012;color:#f5f5f7;--card:#1c1c1e;--line:#343437;--field:#27272a;--muted:#8e8e93;--blue:#0a84ff;--soft:#162b42}
-  .card{border-color:#2b2b2f}
-  .mark{background:#e8e8ed;color:#1c1c1e}
-  .device-icon{border-color:#55555b}
-  .device-icon>div{background:#1c1c1e;border-color:#3a3a3e}
-  .file-zone{border-color:#44444a}
-  #pw,#fr-pw{border-color:#48484e}
-  .hero p,#status,#mode,summary{color:#a1a1a6}
-  .secure{color:#a1a1a6}
-  .notice{color:#d3ae58}
-  button.secondary{color:#d1d1d6}
-  progress{background:#2c2c2e}
-  progress::-webkit-progress-bar{background:#2c2c2e}
-}
+/* Dark theme: attribute-driven (html[data-theme]), set by the tiny inline
+   script in index.html - stored choice (localStorage) else system auto.
+   The sun/moon button in the header overrides; double-click it to follow. */
+html[data-theme="dark"]{background:#101012;color:#f5f5f7;--card:#1c1c1e;--line:#343437;--field:#27272a;--muted:#8e8e93;--blue:#0a84ff;--soft:#162b42}
+html[data-theme="dark"] .card{border-color:#2b2b2f}
+html[data-theme="dark"] .mark{background:#e8e8ed;color:#1c1c1e}
+html[data-theme="dark"] .device-icon{border-color:#55555b}
+html[data-theme="dark"] .device-icon>div{background:#1c1c1e;border-color:#3a3a3e}
+html[data-theme="dark"] .file-zone{border-color:#44444a}
+html[data-theme="dark"] #pw,html[data-theme="dark"] #fr-pw{border-color:#48484e}
+html[data-theme="dark"] .hero p,html[data-theme="dark"] #status,html[data-theme="dark"] #mode,html[data-theme="dark"] summary{color:#a1a1a6}
+html[data-theme="dark"] .secure{color:#a1a1a6}
+html[data-theme="dark"] .notice{color:#d3ae58}
+html[data-theme="dark"] button.secondary{color:#d1d1d6}
+html[data-theme="dark"] progress{background:#2c2c2e}
+html[data-theme="dark"] progress::-webkit-progress-bar{background:#2c2c2e}
 
 /* ---- help tab: status LED legend ---- */
 .legend{list-style:none;margin:14px 0 0;padding:0}
@@ -220,7 +228,7 @@ button.danger{background:#d93025;color:#fff}
 /* ---- selects (tuning card) ---- */
 select{font:inherit;font-size:14px;background:var(--field);color:inherit;border:0;border-radius:9px;padding:7px 12px}
 #page-advanced .row-label{flex-basis:6.4rem}
-@media (prefers-color-scheme: dark){.danger-card{border-color:#5a2a26}}
+html[data-theme="dark"] .danger-card{border-color:#5a2a26}
 
 table.api td{white-space:normal;vertical-align:top;font-size:13px}
 table.api td:nth-child(2){font-family:ui-monospace,Consolas,monospace;white-space:nowrap}
@@ -232,10 +240,10 @@ table.api td:nth-child(1){white-space:nowrap;font-weight:600}
 .strings span.bad{background:#fde7e5;color:#c5221f}
 .strings span.na{background:var(--field);color:var(--muted)}
 #string-warn{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
-@media (prefers-color-scheme: dark){.strings span{background:#173d22;color:#7ee59a}.strings span.bad{background:#4a1d1a;color:#ff8a80}}
+html[data-theme="dark"] .strings span{background:#173d22;color:#7ee59a}html[data-theme="dark"] .strings span.bad{background:#4a1d1a;color:#ff8a80}
 
 h3.sub{font-size:14px;font-weight:600;margin:18px 0 4px;color:#48484c;display:flex;gap:10px;align-items:center}
-@media (prefers-color-scheme: dark){h3.sub{color:#d1d1d6}}
+html[data-theme="dark"] h3.sub{color:#d1d1d6}
 .row.off{opacity:.45}
 .row.off select,.row.off input{pointer-events:none}
 
@@ -252,9 +260,13 @@ h3.sub{font-size:14px;font-weight:600;margin:18px 0 4px;color:#48484c;display:fl
 
 /* explanatory text sitting to the right of a switch in the same row */
 .row-note{flex:1;font-size:12.5px;line-height:1.4;color:#6e6e73;margin-left:4px}
-@media (prefers-color-scheme: dark){.row-note{color:#98989d}}
+html[data-theme="dark"] .row-note{color:#98989d}
 .row-auto{align-items:center}
 
 /* narrow screens: rows in the advanced page must not overflow the card
    (the LED current select carries the longest options in the app) */
 @media(max-width:560px){#page-advanced .row-label{flex-basis:4.5rem}#page-advanced select{min-width:0}}
+
+/* status-LED card (help page): the two labels ("状态灯常亮", "亮度") size to
+   their text and never wrap - the default 3.4rem basis wrapped 4+ char CJK */
+#page-help .row-label{flex:0 0 auto;white-space:nowrap}

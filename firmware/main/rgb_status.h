@@ -24,6 +24,15 @@ bool rgb_status_enabled(void);
 void rgb_status_set_brightness(uint8_t level);
 uint8_t rgb_status_get_brightness(void);
 
+/* Quiet mode: normal running (white solid) keeps the LED DARK - "everything
+ * fine" has nothing to say. Every other presentation is an event and stays
+ * visible: boot/disarmed dim cyan, white blink (string disabled), blue blink
+ * (pairing window), red/purple blink, amber and magenta solid. When the
+ * event clears, the LED returns to dark by itself. Repaints immediately on
+ * change. Persisted by safety_sm (same NVS pass as the brightness). */
+void rgb_status_set_quiet(bool on);
+bool rgb_status_get_quiet(void);
+
 #ifdef __cplusplus
 }
 #endif

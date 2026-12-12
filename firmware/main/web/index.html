@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>LightBar · 设备管理</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>LightBar · 设备管理</title><script>(function(){try{var s=localStorage.getItem('lb-theme')||'auto';var t=s==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):s;var r=document.documentElement;r.setAttribute('data-theme',t);var m=document.querySelector('meta[name=color-scheme]');if(m)m.setAttribute('content',t);}catch(e){}})();</script><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body>
 <main>
-<header><div class="brand"><span class="mark" aria-hidden="true">L</span><div><strong>LightBar</strong><span>设备管理</span></div></div><span class="secure" id="net-badge">正在连接</span></header>
+<header><div class="brand"><span class="mark" aria-hidden="true">L</span><div><strong>LightBar</strong><span>设备管理</span></div></div><div class="head-right"><button id="theme-tog" class="icon-btn" type="button" aria-label="切换白天/黑夜显示模式"><svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2m0 14.6v2.2M4.6 4.6l1.6 1.6m11.6 11.6 1.6 1.6M2.5 12h2.2m14.6 0h2.2M4.6 19.4l1.6-1.6m11.6-11.6 1.6-1.6"/></svg></button><span class="secure" id="net-badge">正在连接</span></div></header>
 
 <section class="hero"><span class="eyebrow">LightBar with SunLike LED 2700K / 5000K</span><h1 id="hero-title">运行概览</h1><p id="hero-sub">当前设备状态</p></section>
 
@@ -36,6 +36,7 @@
 <div><dt>输出 5000K</dt><dd id="str-cold" class="strings">—</dd></div>
 <div><dt>输出门禁</dt><dd id="gate">—</dd></div>
 <div><dt>Matter</dt><dd id="commissioned">—</dd></div>
+<div><dt>局域网地址</dt><dd id="lan-name">—</dd></div>
 </dl></section>
 </section>
 
@@ -53,7 +54,8 @@
 <!-- ============ 配网 ============ -->
 <section class="tab-page" id="page-wifi" hidden>
 <section class="card"><div class="section-head"><h2>当前网络</h2><span class="small-status" id="ap-state">—</span></div><div class="ap-box"><strong id="ap-ssid">—</strong><span id="ap-hint">—</span></div>
-<p class="detail" id="prov-text">正在读取设备状态…</p><progress id="prov-bar" max="100" value="0"></progress></section>
+<p class="detail" id="prov-text">正在读取设备状态…</p><progress id="prov-bar" max="100" value="0"></progress>
+<p class="detail" id="lan-url">—</p></section>
 
 <section class="card"><div class="section-head"><h2>选择网络</h2><span class="small-status" id="scan-state">正在扫描</span></div>
 <div class="nets" id="nets"><div class="net-placeholder">正在扫描附近网络…</div></div>
@@ -71,7 +73,7 @@
 <p class="detail" id="code-note"></p></section>
 
 <section class="card danger-card"><div class="section-head"><h2>恢复出厂设置</h2><span class="small-status">不可撤销</span></div>
-<p class="detail" style="margin-top:0">清除所有 Matter 配对(fabric / 凭证)和已保存的 Wi-Fi,亮度上限与驱动参数恢复默认,然后重启。重启后设备会重新打开 <strong>LightBar-ES-xxxx</strong> 热点（密码 = 设备 MAC 的 12 位大写十六进制、无冒号，重启前可在本页或串口随时查看）,需要重新配网并重新添加到 Home Assistant。故障历史记录会保留。</p>
+<p class="detail" style="margin-top:0">清除所有 Matter 配对(fabric / 凭证)和已保存的 Wi-Fi,亮度上限与驱动参数恢复默认,然后重启。重启后设备会重新打开 <strong>LightBar-ES-xxxx</strong> 热点（开放网络，无密码）,需要重新配网并重新添加到 Home Assistant。故障历史记录会保留。</p>
 <div class="actions"><button id="factory" class="danger">恢复出厂设置</button></div>
 <p id="factory-note" class="detail"></p></section>
 </section>
@@ -81,7 +83,7 @@
 <section class="card"><div class="section-head"><h2>状态灯颜色</h2><span class="small-status">板上 RGB 指示灯</span></div>
 <p class="detail" style="margin-top:0">指示灯每秒刷新一次,反映安全状态机的当前状态。闪烁的颜色优先级高于常亮。</p>
 <ul class="legend">
-<li><span class="sw" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 常亮</strong><span>正常运行:输出门禁打开,灯光按设定输出。</span></div></li>
+<li><span class="sw" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 常亮</strong><span>正常运行:输出门禁打开,灯光按设定输出。「状态灯常亮」开关关闭时此状态熄灭,只在事件时点亮。</span></div></li>
 <li><span class="sw blink" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 闪烁</strong><span>正在运行,但至少一串 LED 被驱动判定开路/短路并关闭,或一颗驱动卡在故障恢复循环(该路不亮)。概览页会标出是哪一串。重新接好后需要断电重启(本板)或点「重新检测灯串」(新板)。</span></div></li>
 <li><span class="sw blink" style="background:#3b82f6"></span><div><strong>蓝色 闪烁</strong><span>Matter 配对窗口打开(可以在 Home Assistant 里添加设备)。优先级最高,会覆盖其它颜色。</span></div></li>
 <li><span class="sw" style="background:#2dd4bf;opacity:.55"></span><div><strong>暗青色 常亮</strong><span>启动中,或输出已停止但驱动芯片在线(例如刚上电、门禁尚未打开)。</span></div></li>
@@ -90,7 +92,8 @@
 <li><span class="sw blink" style="background:#a855f7"></span><div><strong>紫色 闪烁</strong><span>板温超过保护阈值(默认 80 °C),两颗驱动输出被强制关闭;降到 68 °C 以下并持续 3 秒后自动恢复。</span></div></li>
 <li><span class="sw" style="background:#ec4899"></span><div><strong>洋红色 常亮</strong><span>两颗 TPS92390 都没有应答 I2C:驱动未供电、总线故障或硬件损坏。</span></div></li>
 </ul></section>
-<section class="card"><div class="section-head"><h2>状态灯亮度</h2><span class="small-status" id="led-bri-val">—</span></div>
+<section class="card"><div class="section-head"><h2>状态灯</h2><span class="small-status" id="led-bri-val">—</span></div>
+<div class="row"><span class="row-label">状态灯常亮</span><label class="switch"><input id="led-quiet" type="checkbox"><span class="knob"></span></label><span class="small-status" id="led-quiet-note">—</span></div>
 <div class="row"><span class="row-label">亮度</span><input id="led-bri" type="range" min="0" max="255" value="96"></div>
 <p class="detail" id="led-note">拖动后立即生效并保存。0 = 状态灯完全关闭(故障指示也不再显示)。</p></section>
 </section>
@@ -131,7 +134,7 @@
 <tr><td>GET</td><td>/api/status</td><td>—</td><td>运行状态(页面主数据源):version, state, gate, temp, light{on,level,mireds}, auto, fsm[2], driver, level_cap, current_code, chips_ack, ip, commissioned, led_brightness, uptime, strings{n, warm{fault,kind}, cold{fault,kind}}, reprobe, rev, hw{warm/cold: mode, strings, boost_khz, pwm_hz, invstring}(芯片 1Eh 自检), diag{on,warm,cold}, chips[{fsm,stuck,want}](stuck = 该路要亮却 ≥3 s 未进 NORMAL)</td></tr>
 <tr><td>GET</td><td>/api/diag</td><td>—</td><td>两颗 TPS92390 寄存器 00/02/0E/10/12/14/16/18/1A/1C/1E、堆、RSSI、boots、crit_events、tune、最近 8 条故障历史</td></tr>
 <tr><td>GET</td><td>/api/log</td><td>—</td><td>本次开机以来的事件环(64 条):wifi / matter / light / sm / ota / web / cli</td></tr>
-<tr><td>GET</td><td>/api/prov</td><td>—</td><td>配网状态、热点 SSID 与密码、IP、Matter 手动配对码与 QR 载荷</td></tr>
+<tr><td>GET</td><td>/api/prov</td><td>—</td><td>配网状态、热点 SSID、IP、Matter 手动配对码与 QR 载荷</td></tr>
 <tr><td>GET</td><td>/api/scan</td><td>start=1 启动扫描</td><td>附近 Wi-Fi 列表(异步,轮询直到 scanning=0)</td></tr>
 <tr><td>POST</td><td>/api/light</td><td>on=0|1 level=1-254 mireds=200-370</td><td>设灯。任一参数可省略:缺 on 保持开关、缺 mireds 保持色温(自适应时页面就这样发)</td></tr>
 <tr><td>POST</td><td>/api/auto</td><td>on=0|1(省略 = 切换)</td><td>日光自适应色温开关</td></tr>
@@ -140,7 +143,7 @@
 <tr><td>POST</td><td>/api/cur</td><td>level=0x10-0xF0(8 位,电流码 = level×16)</td><td>每串 LED 电流上限,夹到额定 0xF0 = 150 mA,持久化</td></tr>
 <tr><td>POST</td><td>/api/cap</td><td>level=8-254</td><td>亮度上限,持久化</td></tr>
 <tr><td>POST</td><td>/api/tune</td><td>slope=0-7 dither=0-4 ss_range=0-3 ss_mod=0-3 ss_pseudo=0|1</td><td>驱动参数(任一子集):过渡时间/抖动/芯片扩频,即时写两颗芯片并持久化;ss_* 仅在 rev=PCB3_3(BST_SYNC 接高)上有效</td></tr>
-<tr><td>POST</td><td>/api/led</td><td>brightness=0-255</td><td>状态灯亮度,持久化</td></tr>
+<tr><td>POST</td><td>/api/led</td><td>brightness=0-255&amp;quiet=0|1</td><td>状态灯亮度 / 常亮设置(quiet=1 即关闭常亮),持久化</td></tr>
 <tr><td>POST</td><td>/api/prov</td><td>ssid= pass=</td><td>加入 Wi-Fi(经 Matter 网络驱动写入,异步)</td></tr>
 <tr><td>POST</td><td>/update</td><td>原始 .bin 字节流</td><td>OTA 写入备用分区并重启;新镜像自检失败自动回滚</td></tr>
 <tr><td>POST</td><td>/api/factory_reset</td><td>confirm=yes</td><td>清除 Matter fabric / Wi-Fi / 亮度上限 / 驱动参数 / 灯光记忆,重启进配网热点</td></tr>

@@ -90,7 +90,7 @@
     else if (j.state === 'BLOCKED_CRCERR') cls = 'warn';
     $('dot').className = 'status-dot ' + cls;
 
-    $('net-badge').textContent = j.ip ? ('已联网 ' + j.ip) : (j.ap_active ? '配置模式' : '未联网');
+    $('net-badge').textContent = j.ip ? ('已联网 ' + (j.hostname ? j.hostname + '.local' : j.ip)) : (j.ap_active ? '配置模式' : '未联网');
     var apiIp = j.ip || (j.ap_active ? '192.168.4.1' : location.hostname);
     $('api-base').textContent = 'http://' + apiIp + '/';
     Array.prototype.forEach.call(document.querySelectorAll('.api-ip'), function (el) { el.textContent = apiIp; });
@@ -99,6 +99,7 @@
     $('chips').textContent = j.chips_ack === 2 ? '两颗正常' : (j.chips_ack === 1 ? '仅一颗响应' : '均未响应');
     $('gate').textContent = j.gate ? '打开（允许输出）' : '关闭';
     $('commissioned').textContent = j.commissioned ? '已加入 fabric' : '未配网（等待添加）';
+    $('lan-name').textContent = j.url ? (j.hostname + '.local') : '—';
 
     /* The supply can refuse more current than it can deliver; the firmware then
      * walks the brightness ceiling down and remembers it. Say so, otherwise the
@@ -215,6 +216,10 @@
     if (typeof j.led_brightness === 'number' && !ledTouched) {
       $('led-bri').value = j.led_brightness;
       $('led-bri-val').textContent = Math.round(j.led_brightness / 255 * 100) + '%';
+    }
+    if (typeof j.led_quiet === 'number' && !quietTouched) {
+      $('led-quiet').checked = !j.led_quiet; /* the switch means "solid on"; led_quiet is its inverse */
+      $('led-quiet-note').textContent = j.led_quiet ? '已关闭:正常运行时灯灭,仅事件点亮' : '已开启:正常运行时白色常亮';
     }
     $('device-note').textContent = j.ota_busy ? '设备正在写入固件'
       : (j.overtemp ? '板温过高，暂不允许更新' : '可以更新');
@@ -426,7 +431,14 @@
       lastProv = j;
       $('ap-ssid').textContent = j.ap_active ? j.ap_ssid : (j.ip || '已联网');
       $('ap-state').textContent = j.ap_active ? '热点开启' : (j.ip ? '已联网' : '空闲');
-      $('ap-hint').textContent = '热点密码 ' + (j.ap_pass || '设备 MAC 大写、无冒号') + (j.ap_active ? '，连上后回到本页' : (j.ip ? ' · IP ' + j.ip : ''));
+      $('ap-hint').textContent = '开放热点，无需密码' + (j.ap_active ? '，连上后回到本页' : (j.ip ? ' · IP ' + j.ip : ''));
+      /* The name is derived from the chip's own MAC, so it is already known
+       * here - show it before the device has ever been on the LAN. */
+      if (j.url) {
+        $('lan-url').textContent = j.ip
+          ? ('以后固定用这个地址访问，不用记 IP：' + j.url + '（当前 IP ' + j.ip + '）')
+          : ('配好网后，可在同一局域网的浏览器打开：' + j.url + '（现在是配网热点模式，也可用 http://192.168.4.1/）');
+      }
       if (j.manual_code) { $('manual-code').textContent = j.manual_code; }
       $('code-note').textContent = j.commissioned ? '设备已加入 Matter fabric。'
         : '当前未加入任何 fabric，配对码输入后即可添加。';
@@ -452,7 +464,7 @@
       $('join-note').textContent = '已提交，等待设备连接…';
       pollProv();
     }).catch(function (e) {
-      $('join-note').textContent = '设备没有响应（' + e.name + '）。如果手机掉线了，重新连回设备热点（名字以 LightBar-ES- 开头，密码为设备 12 位大写 MAC）再打开本页。';
+      $('join-note').textContent = '设备没有响应（' + e.name + '）。如果手机掉线了，重新连回设备热点（名字以 LightBar-ES- 开头，开放网络）再打开本页。';
       elJoin.disabled = false;
       $('join-manual').disabled = false;
     });
@@ -634,7 +646,42 @@
   $('dd-both100').addEventListener('click', function () { $('dd-warm').value = 100; $('dd-cold').value = 100; $('dd-warm-val').textContent = '100%'; $('dd-cold-val').textContent = '100%'; ddPush('warm=100&cold=100'); });
   $('dd-off').addEventListener('click', function () { $('dd-warm').value = 0; $('dd-cold').value = 0; $('dd-warm-val').textContent = '0%'; $('dd-cold-val').textContent = '0%'; ddPush('warm=0&cold=0'); });
 
-  /* --------------------------------------------------- status LED level */  var ledTimer = null, ledTouched = false;
+  /* --------------------------------------------------- theme (day/night) */
+  function themeSetting() { try { return localStorage.getItem('lb-theme') || 'auto'; } catch (e) { return 'auto'; } }
+  function themeResolve() {
+    var s = themeSetting();
+    return s === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : s;
+  }
+  function themeApply() {
+    var t = themeResolve();
+    document.documentElement.setAttribute('data-theme', t);
+    var m = document.querySelector('meta[name=color-scheme]');
+    if (m) m.setAttribute('content', t);
+    var b = $('theme-tog');
+    if (b) b.title = (t === 'dark' ? '切到白天' : '切到黑夜') + ' · 双击恢复跟随系统' + (themeSetting() === 'auto' ? '(当前跟随系统)' : '');
+  }
+  function themeSave(v) { try { if (v === 'auto') localStorage.removeItem('lb-theme'); else localStorage.setItem('lb-theme', v); } catch (e) {} themeApply(); }
+  $('theme-tog').addEventListener('click', function () { themeSave(themeResolve() === 'dark' ? 'light' : 'dark'); });
+  $('theme-tog').addEventListener('dblclick', function () { themeSave('auto'); });
+  var mq = matchMedia('(prefers-color-scheme: dark)');
+  if (mq.addEventListener) mq.addEventListener('change', function () { if (themeSetting() === 'auto') themeApply(); });
+  else if (mq.addListener) mq.addListener(function () { if (themeSetting() === 'auto') themeApply(); });
+  themeApply();
+
+  /* --------------------------------------------------- status LED level */  var ledTimer = null, ledTouched = false, quietTouched = false;
+  $('led-quiet').addEventListener('change', function () {
+    quietTouched = true;
+    var self = this, solid = this.checked ? 1 : 0;
+    /* switch label = "状态灯常亮"; the led_quiet field is the inverse, so send quiet = not solid */
+    fetch('api/led', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'quiet=' + (solid ? 0 : 1) })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        quietTouched = false;
+        $('led-quiet').checked = !j.quiet;
+        $('led-quiet-note').textContent = (j.quiet ? '已关闭:正常运行时灯灭,仅事件点亮' : '已开启:正常运行时白色常亮') + '(已保存)';
+      })
+      .catch(function () { quietTouched = false; self.checked = (solid === 0); $('led-quiet-note').textContent = '保存失败。'; });
+  });
   $('led-bri').addEventListener('input', function () {
     ledTouched = true;
     $('led-bri-val').textContent = Math.round(this.value / 255 * 100) + '%';
@@ -666,7 +713,7 @@
     fetchT('api/factory_reset', { method: 'POST', headers: headers, body: 'confirm=yes' }, 8000)
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
-        $('factory-note').textContent = '设备正在清除配置并重启。约 15 秒后请在手机 Wi-Fi 列表里连接 LightBar-ES-xxxx 热点（密码 = 设备 MAC 的 12 位大写十六进制、无冒号，也可看串口日志）,再打开 http://192.168.4.1/ 重新配网。';
+        $('factory-note').textContent = '设备正在清除配置并重启。约 15 秒后请在手机 Wi-Fi 列表里连接 LightBar-ES-xxxx 热点（开放网络，无密码）,再打开 http://192.168.4.1/ 重新配网。';
       }).catch(function (e) {
         $('factory-note').textContent = '失败:' + e.message;
         btn.disabled = false;

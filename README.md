@@ -115,6 +115,11 @@ curl -X POST --data-binary "@build/lightbar.bin" http://<设备IP>/update
 首次上电设备进入配网模式，串口日志会打印 Matter 配对码与二维码链接。
 也可以在网页控制台「网络设置」里直接填入 SSID/密码。
 
+配网热点名为 `LightBar-ES-XXXX`（开放网络），`XXXX` 为芯片 MAC 后两字节。
+配网完成后设备在局域网内可用 **`http://lightbar-XXXX.local/`** 访问（`XXXX` 同上，
+与热点名一致），无需记 IP；同一网络下多台设备各自独立命名。该名字同时作为 DHCP
+主机名上报，支持本地 DNS 的路由器可直接解析 `lightbar-XXXX`。
+
 如需打印二维码：
 
 ```bash
@@ -132,6 +137,19 @@ idf.py -p COM4 monitor
 | POST | `/api/light` | 亮度/色温 |
 | POST | `/api/prov` | `ssid=&pass=` 加入 Wi-Fi |
 | POST | `/update` | OTA 固件上传 |
+
+## 版本历史
+
+当前版本：**0.8.5**。逐版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+
+| 版本 | 日期 | 主要变更 |
+|---|---|---|
+| 0.8.5 | 2026-12-12 | 支持 `lightbar-XXXX.local` 名字访问，DHCP 主机名同步 |
+| 0.8.4 | 2026-11-20 | 配网热点恢复开放网络 |
+| 0.8.3 | 2026-11-20 | 配对码发现能力改为 IP 网络；广播节点名与设备类型 |
+| 0.8.2 | 2026-11-14 | 网页白天/黑夜主题开关 |
+| 0.8.1 | 2026-11-14 | 状态灯「常亮」开关 |
+| 0.8.0 | 2026-11-13 | 修复幽灵热点；品牌名统一 LightBar |
 
 ## ⚠️ 安全与认证声明
 

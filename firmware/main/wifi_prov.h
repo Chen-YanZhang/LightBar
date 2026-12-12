@@ -40,7 +40,9 @@ esp_err_t wifi_prov_start_ap(void);
 void wifi_prov_stop_ap(void);
 bool wifi_prov_ap_active(void);
 const char *wifi_prov_ap_ssid(void);
-const char *wifi_prov_ap_pass(void);   /* "" = open network */
+/* LAN name without suffix, e.g. "lightbar-0609" -> http://lightbar-0609.local/.
+ * Derived from the eFuse MAC (same 4 digits as the hotspot SSID tail). */
+const char *wifi_prov_hostname(void);
 
 /* Blocking scan (1-3 s). Returns the number of networks found. */
 int wifi_prov_scan(void);

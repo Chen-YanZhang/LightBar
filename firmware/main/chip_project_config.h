@@ -15,3 +15,19 @@
 #define CHIP_DEVICE_CONFIG_DEVICE_VENDOR_NAME                     "Yanzhanc"
 #define CHIP_DEVICE_CONFIG_DEVICE_PRODUCT_NAME                    "LightBar with SunLike LED"
 #define CHIP_DEVICE_CONFIG_DEFAULT_DEVICE_HARDWARE_VERSION_STRING "Engineering Sample"
+
+/* Self-identification in the *commissionable* mDNS advertisement
+ * (_matterc._udp) - both TXT fields default to off in CHIPDeviceConfig.h,
+ * so before this the device advertised as nameless anonymous.
+ *   nn = node name shown in every commissioner's device list while the
+ *        pairing window is open (max 32 chars, gate:
+ *        CHIP_DEVICE_CONFIG_ENABLE_COMMISSIONABLE_DEVICE_NAME - the only
+ *        route, no Kconfig exists for these two macros).
+ *   dt = device type id - the gate macros live in ESP32/CHIPDevicePlatformConfig.h
+ *        forwarded from Kconfig, so set them in sdkconfig.defaults instead
+ *        of here: CONFIG_ENABLE_COMMISSIONABLE_DEVICE_TYPE=y +
+ *        CONFIG_DEVICE_TYPE=268 (0x010C Color Temperature Light = exactly
+ *        the endpoint descriptor type; a mismatch would pre-show the wrong
+ *        icon in commissioner UIs, worse than nothing). */
+#define CHIP_DEVICE_CONFIG_ENABLE_COMMISSIONABLE_DEVICE_NAME 1
+#define CHIP_DEVICE_CONFIG_DEVICE_NAME                        "LightBar with SunLike LED"

@@ -9,6 +9,9 @@
 //   white    blink  running, but >=1 LED string disabled by the driver (open/short)
 //   dim cyan solid  BOOT / disarmed but chips alive
 //   blue     blink  Matter commissioning window open (overrides everything)
+// Quiet mode (web switch, persisted): suppresses ONLY the white-solid
+// "running normally" presentation (LED stays dark = nothing to report).
+// Everything else listed above is an event and remains visible.
 #include "rgb_status.h"
 #include "sdkconfig.h"
 #include "esp_log.h"
@@ -22,6 +25,7 @@
 
 static const char *TAG = "rgb";
 static bool s_pairing;
+static bool s_quiet;
 static uint8_t s_phase;
 static bool s_ready;
 static uint8_t s_bri = CONFIG_LB_WS2812_MAX_BRIGHTNESS;
@@ -60,6 +64,16 @@ void rgb_status_set_brightness(uint8_t level)
 
 uint8_t rgb_status_get_brightness(void) { return s_bri; }
 
+void rgb_status_set_quiet(bool on)
+{
+    s_quiet = on;
+    /* Repaint right away: the user flipped a switch on the web page and
+     * expects to see the LED answer, not at the next 1 Hz tick. */
+    rgb_status_poll();
+}
+
+bool rgb_status_get_quiet(void) { return s_quiet; }
+
 void rgb_status_poll(void)
 {
     if (!s_ready) {
@@ -80,8 +94,14 @@ void rgb_status_poll(void)
     } else if (st & LB_ST_CRCERR) {
         r = 255; g = 140; /* amber */
     } else if (st & LB_ST_ARMED) {
-        r = 255; g = 235; b = 200; /* warm-ish white: gate open, running */
-        blink = (st & LB_ST_STRING_FAULT) != 0; /* white blink: running but a string is disabled */
+        if (s_quiet && !(st & LB_ST_STRING_FAULT)) {
+            /* quiet mode: "running normally" says nothing, stay dark. The
+             * pairing-window override below still applies (a window opening
+             * IS an event), and so does a string fault (white blink). */
+        } else {
+            r = 255; g = 235; b = 200; /* warm-ish white: gate open, running */
+            blink = (st & LB_ST_STRING_FAULT) != 0; /* white blink: running but a string is disabled */
+        }
     } else {
         g = 70; b = 70; /* dim cyan: boot/disarmed */
     }
@@ -134,5 +154,7 @@ bool rgb_status_manual(int r, int g, int b)
 }
 void rgb_status_set_brightness(uint8_t level) { s_bri_stub = level; }
 uint8_t rgb_status_get_brightness(void) { return s_bri_stub; }
+void rgb_status_set_quiet(bool on) { (void)on; }
+bool rgb_status_get_quiet(void) { return false; }
 
 #endif

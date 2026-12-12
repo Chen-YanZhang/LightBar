@@ -7,11 +7,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "esp_app_desc.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
+#include "mdns.h"
 
 #include "app_matter.h"
 #include "evlog.h"
@@ -19,6 +22,11 @@
 static const char *TAG = "prov";
 
 #define PROV_AP_PREFIX "LightBar-ES-"
+/* LAN name prefix. The 4 hex digits appended are the same as the hotspot's
+ * (softAP MAC bytes 4/5), so what the user reads in the Wi-Fi list
+ * ("LightBar-ES-0609") maps 1:1 to "lightbar-0609.local". Lower case because
+ * mDNS hostnames are conventionally lower case (DNS is case-insensitive). */
+#define PROV_HOST_PREFIX "lightbar-"
 #define PROV_JOIN_TIMEOUT_MS 20000
 #define PROV_STA_GRACE_MS 45000
 #define PROV_SCAN_MAX 16
@@ -26,7 +34,13 @@ static const char *TAG = "prov";
 static lb_prov_state_t s_state = LB_PROV_IDLE;
 static bool s_ap_active;
 static char s_ap_ssid[33];
-static char s_ap_pass[65];
+static char s_hostname[24];   /* "lightbar-0609": derived from eFuse MAC only */
+static uint32_t s_mdns_ip;    /* address to publish (network order) */
+static uint32_t s_mdns_ip_pub;/* address currently in the mDNS record */
+static bool s_mdns_host;      /* delegated hostname registered */
+static bool s_mdns_http;      /* _http._tcp registered */
+static esp_timer_handle_t s_mdns_retry;
+static uint8_t s_mdns_warned;
 
 static wifi_ap_record_t s_scan[PROV_SCAN_MAX];
 static int s_scan_count;
@@ -66,9 +80,101 @@ const char *wifi_prov_ap_ssid(void)
     return s_ap_ssid;
 }
 
-const char *wifi_prov_ap_pass(void)
+const char *wifi_prov_hostname(void)
 {
-    return s_ap_pass;
+    return s_hostname;
+}
+
+/* Announce "<hostname>.local" plus an _http._tcp service on the LAN, so the
+ * page is reachable by NAME instead of a DHCP address that changes.
+ *
+ * This shares the single mDNS stack with Matter (CONFIG_USE_MINIMAL_MDNS=n):
+ * CHIP's esp32 backend calls mdns_hostname_set() with the Matter operational
+ * hostname, so the primary hostname is already taken. mdns_delegate_hostname_add()
+ * makes the SAME server answer for a second name - no second mDNS instance
+ * fighting over UDP 5353 (only one listener is possible per host).
+ *
+ * Retried from a 500 ms timer: service registration is rejected while the
+ * stack has no primary hostname yet (CHIP sets it a few ms after the IP
+ * event, asynchronously), and failing once must not leave the device without
+ * a browsable service for the rest of the boot. */
+static void mdns_try_once(void)
+{
+    if (mdns_init() != ESP_OK) { /* idempotent; ESP_OK once CHIP started it */
+        return;
+    }
+
+    mdns_ip_addr_t addr = { 0 };
+    addr.addr.type = ESP_IPADDR_TYPE_V4;
+    addr.addr.u_addr.ip4.addr = s_mdns_ip;
+
+    if (s_mdns_host) {
+        /* DHKCP lease can change between reconnects - keep the record honest
+         * instead of leaving a stale address behind. */
+        if (s_mdns_ip != s_mdns_ip_pub) {
+            (void)mdns_delegate_hostname_set_address(s_hostname, &addr);
+            s_mdns_ip_pub = s_mdns_ip;
+        }
+        if (s_mdns_http) {
+            if (s_mdns_retry != NULL) {
+                (void)esp_timer_stop(s_mdns_retry);
+            }
+            return;
+        }
+    } else {
+        esp_err_t d = mdns_delegate_hostname_add(s_hostname, &addr);
+        if (d != ESP_OK && d != ESP_ERR_INVALID_STATE) {
+            if (s_mdns_warned++ < 3) {
+                ESP_LOGW(TAG, "mdns hostname \"%s\": %s", s_hostname, esp_err_to_name(d));
+            }
+            return;
+        }
+        s_mdns_host = true;
+        s_mdns_ip_pub = s_mdns_ip;
+        ESP_LOGI(TAG, "LAN name %s.local registered (delegated to the Matter mDNS server)", s_hostname);
+    }
+
+    if (!s_mdns_http) {
+        const char *ver = esp_app_get_description()->version;
+        mdns_txt_item_t txt[] = { { "model", "LightBar" }, { "version", ver } };
+        esp_err_t e = mdns_service_add_for_host(s_hostname, "_http", "_tcp", s_hostname, 80,
+                                                txt, sizeof(txt) / sizeof(txt[0]));
+        if (e != ESP_OK) {
+            if (s_mdns_warned++ < 3) {
+                ESP_LOGW(TAG, "mdns _http service: %s (will retry)", esp_err_to_name(e));
+            }
+            return;
+        }
+        s_mdns_http = true;
+        ESP_LOGI(TAG, "LAN name ready: http://%s.local/ (mDNS + _http._tcp)", s_hostname);
+        evlog("wifi", "LAN name %s.local", s_hostname);
+    }
+    if (s_mdns_retry != NULL) {
+        (void)esp_timer_stop(s_mdns_retry);
+    }
+}
+
+static void mdns_retry_cb(void *arg)
+{
+    (void)arg;
+    mdns_try_once();
+}
+
+static void mdns_announce(uint32_t ip4_be)
+{
+    s_mdns_ip = ip4_be;
+
+    if (s_mdns_retry == NULL) {
+        const esp_timer_create_args_t a = { .callback = mdns_retry_cb, .name = "mdns_retry" };
+        if (esp_timer_create(&a, &s_mdns_retry) != ESP_OK) {
+            s_mdns_retry = NULL;
+        }
+    }
+
+    mdns_try_once();
+    if (!(s_mdns_host && s_mdns_http) && s_mdns_retry != NULL) {
+        esp_timer_start_periodic(s_mdns_retry, 500 * 1000); /* retry every 500 ms */
+    }
 }
 
 int wifi_prov_scan_count(void)
@@ -117,21 +223,22 @@ bool wifi_prov_ip(char *out, size_t len)
 }
 
 /* AP identity derives entirely from eFuse: the SSID tail is the softAP MAC
- * bytes 4/5 (that interface is base+1), the WPA2-PSK password is the FULL
- * base MAC as 12 uppercase hex chars, no colons (e.g. DC4F22880608). The
- * eFuse MAC is factory-fused, so one firmware image auto-generates a
- * per-chip password with zero production writes, and factory reset / NVS
- * wipe cannot change it. Computed even before the AP is raised, so the web
- * page can show the password any time. Deterrent, not security: beacons
- * carry the full MAC in the clear anyway. */
+ * bytes 4/5 (that interface is base+1), giving a per-board unique name from
+ * one firmware image with zero production writes. The network itself is OPEN:
+ * an early 0.8.x experiment locked it with WPA2 using the chip's fused MAC as
+ * password, but that is a chicken-and-egg trap - a factory-fresh unit shows
+ * that password only over serial or on the web page it cannot reach yet. A
+ * commissioning-only open AP matches what every other Matter device does.
+ *
+ * The same two bytes also name the board on the LAN: "lightbar-0609.local".
+ * Deriving both from the MAC means no per-unit configuration and no way for
+ * two boards in one house to collide. */
 static void ap_identity(void)
 {
-    uint8_t soft[6], base[6];
+    uint8_t soft[6];
     esp_read_mac(soft, ESP_MAC_WIFI_SOFTAP);
-    esp_read_mac(base, ESP_MAC_BASE);
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), PROV_AP_PREFIX "%02X%02X", soft[4], soft[5]);
-    snprintf(s_ap_pass, sizeof(s_ap_pass), "%02X%02X%02X%02X%02X%02X", base[0], base[1],
-             base[2], base[3], base[4], base[5]);
+    snprintf(s_hostname, sizeof(s_hostname), PROV_HOST_PREFIX "%02x%02x", soft[4], soft[5]);
 }
 
 esp_err_t wifi_prov_start_ap(void)
@@ -162,9 +269,9 @@ esp_err_t wifi_prov_start_ap(void)
         esp_wifi_set_mode(WIFI_MODE_APSTA);
     }
 
-    /* SSID tail = softAP MAC bytes 4/5, WPA2 password = full base MAC (see
-     * ap_identity above): one image flashed to a thousand boards yields a
-     * thousand different hotspot keys with zero production-line steps. */
+    /* SSID tail = softAP MAC bytes 4/5 (see ap_identity above): one image
+     * flashed to a thousand boards yields a thousand different hotspot names
+     * with zero production-line steps. */
     ap_identity();
 
     wifi_config_t cfg;
@@ -173,8 +280,7 @@ esp_err_t wifi_prov_start_ap(void)
     cfg.ap.ssid_len = (uint8_t)strlen(s_ap_ssid);
     cfg.ap.channel = 1;
     cfg.ap.max_connection = 2;
-    cfg.ap.authmode = WIFI_AUTH_WPA2_PSK; /* was OPEN: deter free-riders */
-    strncpy((char *)cfg.ap.password, s_ap_pass, sizeof(cfg.ap.password) - 1);
+    cfg.ap.authmode = WIFI_AUTH_OPEN; /* provisioning-only window; see ap_identity comment */
     cfg.ap.pmf_cfg.required = false; /* keep old phones that choke on PMF required */
 
     esp_err_t e = esp_wifi_set_config(WIFI_IF_AP, &cfg);
@@ -201,10 +307,11 @@ esp_err_t wifi_prov_start_ap(void)
         ESP_LOGW(TAG, "AP HT20/11ax setup: bw=%s proto=%s", esp_err_to_name(eb), esp_err_to_name(ep));
     }
     s_state = LB_PROV_AP;
-    /* Serial log is the place to read the password on a factory-fresh unit
-     * (the web page is not reachable before the device has an IP). */
-    ESP_LOGW(TAG, "provisioning AP up: SSID \"%s\" WPA2-PSK, password \"%s\"", s_ap_ssid, s_ap_pass);
-    evlog("wifi", "provisioning AP up: %s (WPA2)", s_ap_ssid);
+    ESP_LOGW(TAG, "provisioning AP up: SSID \"%s\" OPEN (no password)", s_ap_ssid);
+    evlog("wifi", "provisioning AP up: %s (open)", s_ap_ssid);
+    /* Name the portal too: a phone that just joined the hotspot can type
+     * http://lightbar-0609.local/ instead of remembering 192.168.4.1. */
+    mdns_announce(ESP_IP4TOADDR(192, 168, 4, 1));
     return ESP_OK;
 }
 
@@ -316,6 +423,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP && data != NULL) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
         evlog("wifi", "got ip " IPSTR, IP2STR(&e->ip_info.ip));
+        /* Reachable by name from here on; the address in the record follows
+         * whatever DHCP hands out, so a new lease never breaks the URL. */
+        mdns_announce(e->ip_info.ip.addr);
         /* The AP must go once the station has an IP - but in two grades:
          * ours (portal in use, a phone may be reading the join result on the
          * page) gets the 15 s grace of schedule_ap_stop(); foreign/ghost has
@@ -600,10 +710,25 @@ esp_err_t wifi_prov_init(void)
         ESP_LOGI(TAG, "STA PHY set to HT20 + 11ax");
     }
 
-    /* Compute SSID + password up front: they are pure functions of the
-     * factory-fused MAC, so /api/prov can report the password even while the
-     * AP is down and the user can read it off the page before a reset. */
+    /* Compute the SSID up front: it is a pure function of the factory-fused
+     * MAC, so /api/prov can report it even while the AP is down and the user
+     * can see the exact hotspot name on the page before a reset. */
     ap_identity();
+
+    /* DHCP option 12. mDNS alone is not resolvable on stock Android, while
+     * routers that run a local DNS (dnsmasq/Fritz!Box/UniFi...) register this
+     * name automatically - so "lightbar-0609" also works as a bare hostname.
+     * Must happen before the DHCP client starts (it is sent in the request);
+     * the netifs already exist by now because Matter created them. */
+    esp_netif_t *sta_netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (sta_netif != NULL) {
+        (void)esp_netif_set_hostname(sta_netif, s_hostname);
+    }
+    esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap_netif != NULL) {
+        (void)esp_netif_set_hostname(ap_netif, s_hostname);
+    }
+    ESP_LOGI(TAG, "DHCP hostname \"%s\", LAN name http://%s.local/", s_hostname, s_hostname);
 
     wifi_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
