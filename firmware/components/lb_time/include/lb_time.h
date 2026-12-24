@@ -1,3 +1,7 @@
+// @file lb_time.h
+// Role: wall clock for the sun curve (SNTP after Wi-Fi, CLI time override, TZ).
+// See docs/ARCHITECTURE.md 4.3 and docs/CODE_MAP.md.
+
 // lb_time.h - wall clock for the sun curve.
 // Sources, in order of preference: Matter commissioning brings Wi-Fi, then SNTP
 // fills the clock; for bench work the CLI sets it by hand. The sun curve wants

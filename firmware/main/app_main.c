@@ -1,6 +1,20 @@
-// LightBar app_main: NVS flight recorder -> safe state -> (optional) selftest ->
-// fault-monitor state machine + CLI -> Matter / web / provisioning.
-// Outputs stay DISARMED by policy until the safety gate opens (safety_sm.h).
+// app_main.c - LightBar boot orchestration.
+//
+// Boot order is part of the safety design:
+//   NVS -> flight recorder (writes DISPLAY_BRT=0 first) -> optional selftest ->
+//   maths selftests -> RGB/SHT4x init -> monitor+CLI tasks -> sun policy ->
+//   Matter node -> restore light target & publish to Matter -> web server ->
+//   Wi-Fi provisioning -> OTA pending-verify decision.
+//
+// PCB3_3 hardware limits (see docs/HARDWARE_COMPAT.md):
+//   - TPS92390 EN is hardwired to VDD33: the "safe state" is DISPLAY_BRT=0,
+//     not a hardware power-off; ALL_LED_FAULT latches only clear on a VBUS cycle.
+//   - Drivers keep their registers across an MCU reset, hence
+//     safety_sm_recorder_boot() must run before any other driver write.
+//   - No BLE: Matter pairing is IP/on-network only.
+//
+// See docs/ARCHITECTURE.md 2 and docs/CODE_MAP.md.
+
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>

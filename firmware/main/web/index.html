@@ -1,4 +1,9 @@
 <!doctype html>
+<!-- LightBar web console (single page, five tabs: overview / update / wifi / help / advanced).
+     Static element ids are referenced by web/app.js and must stay in sync; the three files
+     are embedded into the firmware by web_ui.c (EMBED_TXTFILES). No build step, no external
+     assets/network dependencies. The inline theme script runs before CSS to avoid a flash of
+     the wrong theme. See docs/ARCHITECTURE.md 8 and docs/HTTP_API.md. -->
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>LightBar · 设备管理</title><script>(function(){try{var s=localStorage.getItem('lb-theme')||'auto';var t=s==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):s;var r=document.documentElement;r.setAttribute('data-theme',t);var m=document.querySelector('meta[name=color-scheme]');if(m)m.setAttribute('content',t);}catch(e){}})();</script><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
 <body>
 <main>
@@ -36,7 +41,7 @@
 <div><dt>输出 5000K</dt><dd id="str-cold" class="strings">—</dd></div>
 <div><dt>输出门禁</dt><dd id="gate">—</dd></div>
 <div><dt>Matter</dt><dd id="commissioned">—</dd></div>
-<div><dt>局域网地址</dt><dd id="lan-name">—</dd></div>
+<div><dt>mDNS 名字</dt><dd id="lan-name">—</dd></div>
 </dl></section>
 </section>
 
@@ -67,9 +72,13 @@
 <div class="actions"><button id="join-manual" class="secondary">使用这个网络并连接</button></div>
 <p id="join-note" class="detail"></p></section>
 
-<section class="card"><div class="section-head"><h2>添加到 Home Assistant</h2><span class="small-status">Matter</span></div>
-<p class="detail" style="margin-top:0">在 Home Assistant App 里选「添加设备 → 没有二维码」，输入配对码：</p>
-<div class="code-row"><strong id="manual-code" class="code">—</strong></div>
+<section class="card"><div class="section-head"><h2>Matter 配对码</h2><span class="small-status" id="pair-state">—</span></div>
+<p class="detail" style="margin-top:0">用任意支持 Matter 的生态(App)添加本设备:扫码,或选择「没有二维码」后手动输入配对码。</p>
+<div class="pair-row">
+<div class="pair-code"><span class="pair-label">手动配对码</span><strong id="manual-code" class="code">—</strong></div>
+<img id="pair-qr" class="pair-qr" alt="Matter 配对二维码" width="150" height="150">
+</div>
+<div class="actions"><button id="pair-open" class="secondary small">添加其他生态(随机码,10 分钟)</button><button id="pair-close" class="secondary small" hidden>关闭配对窗口</button><span class="small-status" id="pair-note"></span></div>
 <p class="detail" id="code-note"></p></section>
 
 <section class="card danger-card"><div class="section-head"><h2>恢复出厂设置</h2><span class="small-status">不可撤销</span></div>
@@ -102,7 +111,7 @@
 <section class="tab-page" id="page-advanced" hidden>
 <section class="card"><div class="section-head"><h2>运行参数</h2><button id="diag-refresh" class="secondary small">刷新</button></div><dl class="kv" id="diag-kv"><div><dt>—</dt><dd>读取中</dd></div></dl></section>
 <section class="card"><div class="section-head"><h2>诊断模式:独立驱动两路</h2><label class="switch"><input id="dd-on" type="checkbox"><span class="knob"></span></label></div>
-<p class="detail" style="margin-top:0">开启后绕过色温混光,两颗 TPS92390 的输出各自独立设定,可以同时 100%(热成像、效率、噪声对比用)。关闭后恢复到概览页设定的开关/亮度/色温;此模式不保存,重启自动退出。仍受安全门禁(超温、严重故障)约束。</p>
+<p class="detail" style="margin-top:0">开启后绕过色温混光,两颗 TPS92390 的输出各自独立设定,可以同时 100%(热成像、效率、噪声对比用)。关闭后恢复到概览页设定的开关/亮度/色温;此模式不保存,重启自动退出。仍受安全门禁(超温、严重故障)约束。诊断模式期间,来自 App(Home Assistant / Apple 家庭)和网页概览的亮度、色温、开灯命令会被忽略;在 App 里关灯会退出诊断模式;关闭本开关即可恢复正常。</p>
 <div class="row dd-row"><span class="row-label">2700K(U12)</span><input id="dd-warm" type="range" min="0" max="100" value="0" disabled><span class="row-val" id="dd-warm-val">0%</span></div>
 <div class="row dd-row"><span class="row-label">5000K(U4)</span><input id="dd-cold" type="range" min="0" max="100" value="0" disabled><span class="row-val" id="dd-cold-val">0%</span></div>
 <div class="actions"><button id="dd-both100" class="secondary small" disabled>两路 100%</button><button id="dd-off" class="secondary small" disabled>两路 0%</button><span class="small-status" id="dd-note"></span></div></section><section class="card"><div class="section-head"><h2>LED 电流上限</h2><span class="small-status" id="cur-state">—</span></div>

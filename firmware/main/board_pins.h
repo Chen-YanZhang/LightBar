@@ -1,6 +1,21 @@
-// LightBar board pin map — NEW PCB revision
-// Old PCB3_3 note: EN/PWM were hardwired, INT/PG not wired — those pins only
-// exist on the new revision. Keep this file as the single source of truth.
+// board_pins.h - LightBar pin map and board-level constants (single source of truth).
+//
+// CURRENT BOARD (PCB3_3) - CONFIG_LB_REV_NEW must stay n:
+//   * I2C: SDA=GPIO22, SCL=GPIO21 (TPS92390 U12 0x3A warm, U4 0x3B cold, SHT40 0x44).
+//   * WS2812 status LED: GPIO15 (one LED, 3.3 V).
+//   * BOOT button: GPIO9 (download mode; no firmware gesture implemented).
+//   * TPS92390 EN/PWM are HARDWIRED to VDD33; INT is not wired; CH224K PG is not
+//     wired; UVLO pin 18 is floating; OUT4 is floating (3 strings used).
+//     Consequences and firmware workarounds: docs/HARDWARE_COMPAT.md.
+//
+// The EN_*/INT_*/PD_PG/VBUS_ADC macros below are for a NEXT hardware revision and
+// are only referenced under CONFIG_LB_REV_NEW (e.g. safety_sm_reprobe_strings).
+// Do not enable CONFIG_LB_REV_NEW on PCB3_3: those pins are not connected.
+//
+// Current ceilings: ISET 19.502k -> ~160 mA full scale; code 0xF00 (~150 mA) is
+// the design point and the hard max per string.
+// See docs/HARDWARE_COMPAT.md, docs/ARCHITECTURE.md 4.4, docs/CODE_MAP.md.
+
 #pragma once
 
 #include "driver/gpio.h"

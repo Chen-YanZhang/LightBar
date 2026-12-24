@@ -1,3 +1,8 @@
+// @file chip_project_config.h
+// Role: Matter Basic Information strings + commissionable mDNS identity (nn/dt).
+// VendorName/ProductName are shown by controllers; VID/PID remain test values.
+// See docs/ARCHITECTURE.md 5.1 and docs/CODE_MAP.md.
+
 /* chip_project_config.h - Matter Basic Information strings for this device.
  *
  * Pulled in by connectedhomeip through CHIP_PROJECT_CONFIG_INCLUDE

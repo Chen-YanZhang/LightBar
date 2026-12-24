@@ -1,3 +1,14 @@
+// tps_bus.c - shared I2C master bus + TPS92390 contexts + SHT4x handle (see tps_bus.h).
+//
+// Owns the I2C bus (SDA GPIO22 / SCL GPIO21, 100 kHz), creates the two TPS92390
+// device handles at 0x3A/0x3B (plus 20 kHz slow probe handles) and records which
+// chips ACK. tps_bus_lock()/unlock() must wrap every access to the bus
+// (TPS92390 registers, SHT4x); it is a FreeRTOS mutex, not recursive. A failed
+// transfer triggers bus recovery (9 clock pulses) in bus_recover().
+//
+// PCB3_3: no INT/PG lines are used; everything is polled over I2C.
+// See docs/HARDWARE_COMPAT.md 2, docs/ARCHITECTURE.md, docs/CODE_MAP.md.
+
 #include "tps_bus.h"
 #include "tps92390.h"
 #include "board_pins.h"

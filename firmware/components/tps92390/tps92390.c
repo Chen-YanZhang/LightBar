@@ -1,3 +1,13 @@
+// tps92390.c - TPS92390 I2C register driver (see tps92390.h).
+//
+// Implements the 16-bit register read/write protocol (low byte first; even
+// addresses only), field helpers (brightness/current/config, fault status and
+// clear, wait_ready) on a shared I2C master bus. PCB3_3 quirks (EN hardwired,
+// VINOCP false trips, INVSTRING from floating OUT4) are handled by the callers
+// safety_sm.c / lightbar_out.c; this file only speaks the protocol. All calls
+// must be made with tps_bus_lock() held by the caller.
+// See docs/HARDWARE_COMPAT.md, docs/ARCHITECTURE.md, docs/CODE_MAP.md.
+
 #include "tps92390.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"

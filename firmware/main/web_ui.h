@@ -1,6 +1,10 @@
-// web_ui.h - tiny built-in web page so a user can update the firmware without
-// any app or cloud: browse to http://<device>/ and upload a .bin from the
-// project's Releases page.
+// web_ui.h - built-in HTTP server: web console (overview/update/provisioning/
+// Matter pairing/help/advanced) + REST API + OTA upload + pairing QR.
+//
+// Start is idempotent and safe before Wi-Fi is up (it listens once an interface
+// has an address). No authentication/TLS: trusted LAN only. Endpoints and
+// fields: docs/HTTP_API.md. See docs/ARCHITECTURE.md 8, docs/CODE_MAP.md.
+
 #pragma once
 #include "esp_err.h"
 

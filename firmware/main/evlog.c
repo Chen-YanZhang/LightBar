@@ -1,4 +1,10 @@
-// evlog.c - see evlog.h
+// evlog.c - in-RAM event ring (see evlog.h).
+//
+// 64 entries x (u32 t_ms + tag[8] + msg[56]); safe to call from any task
+// (short mutex). Cleared on reboot. The NVS flight recorder in safety_sm.c keeps
+// per-boot driver snapshots (hist) separately; there is no persistent text log.
+// See docs/ARCHITECTURE.md 9 and docs/CODE_MAP.md.
+
 #include "evlog.h"
 #include <stdarg.h>
 #include <stdio.h>

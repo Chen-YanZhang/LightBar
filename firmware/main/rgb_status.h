@@ -1,3 +1,8 @@
+// @file rgb_status.h
+// Role: single WS2812C status LED (colour language, brightness, quiet mode, pairing blink).
+// PCB3_3: one LED on GPIO15/3.3 V; no strip. See docs/HARDWARE_COMPAT.md 9.
+// See docs/ARCHITECTURE.md 4.6 and docs/CODE_MAP.md.
+
 // rgb_status.h - WS2812C status LED: shows what the safety state machine
 // and Matter are doing without a serial port. All calls are safe stubs when
 // CONFIG_LB_WS2812_ENABLE is off.

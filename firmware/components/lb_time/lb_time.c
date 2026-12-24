@@ -1,4 +1,13 @@
-// lb_time.c - see lb_time.h
+// lb_time.c - wall-clock / SNTP / TZ / solar-time helpers (see lb_time.h).
+//
+// SNTP starts lazily once the station is online (lb_time_start_sntp_if_online);
+// before that the clock is invalid and the sun-following policy is skipped. The
+// CLI can set an epoch for bench work. RTC time is not guaranteed across a full
+// power loss, so callers must check lb_time_valid() instead of assuming the date.
+// Reads are lock-free; writes go through settimeofday. Callers: solar task,
+// HTTP/CLI tasks.
+// See docs/ARCHITECTURE.md 4.3 and docs/CODE_MAP.md.
+
 #include "lb_time.h"
 #include "esp_log.h"
 #include "esp_netif.h"

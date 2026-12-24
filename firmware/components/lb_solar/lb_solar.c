@@ -1,4 +1,13 @@
-// lb_solar.c - see lb_solar.h
+// lb_solar.c - sun-position maths for the sun-following CCT policy.
+//
+// Implements the functions declared in lb_solar.h: day-of-year + solar hour +
+// latitude -> elevation angle -> mireds between the fixture's two native
+// endpoints (warm 2700 K = 370 mireds, cold 5000 K = 200 mireds). Pure maths,
+// no hardware access, so it is host-testable and checked by lb_solar_selftest()
+// at every boot. Solar time uses UTC + longitude (see lb_time.c); the curve is
+// applied only when the wall clock is valid.
+// See docs/ARCHITECTURE.md 4.3, docs/CODE_MAP.md, and lb_solar.h.
+
 #include "lb_solar.h"
 #include "lightbar_mix.h"
 #include <math.h>

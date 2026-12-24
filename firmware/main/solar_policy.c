@@ -1,4 +1,12 @@
-// solar_policy.c - see solar_policy.h
+// solar_policy.c - sun-following CCT policy task (see solar_policy.h).
+//
+// Runs every 60 s. Only when auto is enabled and lb_time_valid() does it compute
+// sun elevation -> mireds and call lightbar_out_set(t.on, t.level, mireds)
+// followed by lb_matter_sync_target(). It never changes on/level. A manual CCT
+// write (Matter/web/CLI) calls solar_policy_note_manual_ct() to switch auto off.
+// Time is SNTP-based; without network the last valid clock is used.
+// See docs/ARCHITECTURE.md 4.3 and docs/CODE_MAP.md.
+
 #include "solar_policy.h"
 #include "lb_solar.h"
 #include "lb_time.h"

@@ -1,4 +1,15 @@
-// sht41.c - see sht41.h. Targets the SHT4x family per datasheet D1 v7.3.
+// sht41.c - SHT4x temperature/humidity driver (see sht41.h).
+//
+// Implements the SHT4x command set from datasheet D1 v7.3: soft reset, single-
+// shot measurement, read serial number (0x89), and the two CRC-8 protected words
+// of each measurement. The component name is historical: the board fits an SHT40
+// at I2C address 0x44 (AD1F ordering code; there is no address pin). All bus
+// access is serialised by the caller's tps_bus lock.
+//
+// Board limit: a missing/failing sensor only degrades over-temperature
+// protection (boot logs a warning, does not roll back). See docs/HARDWARE_COMPAT.md 10.
+// See docs/CODE_MAP.md.
+
 #include "sht41.h"
 #include <math.h>
 #include <stdio.h>

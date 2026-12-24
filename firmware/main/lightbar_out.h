@@ -1,3 +1,9 @@
+// @file lightbar_out.h
+// Role: output target + apply to two TPS92390 channels through the safety gate.
+// PCB3_3: EN hardwired -> apply() cannot power off the drivers, only write BRT=0;
+// ALL_LED_FAULT latches need a VBUS power cycle. See docs/HARDWARE_COMPAT.md 1.
+// See docs/ARCHITECTURE.md 4.4 and docs/CODE_MAP.md.
+
 // lightbar_out.h - the output stage: stores the desired light target
 // (on / level 0..254 / CCT mireds) and applies it to the two TPS92390
 // channels through the safety gate. Matter endpoints feed this; nothing

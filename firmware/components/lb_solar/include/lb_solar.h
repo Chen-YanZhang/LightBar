@@ -1,3 +1,8 @@
+// @file lb_solar.h
+// Role: pure-math sun elevation -> CCT target (mireds) for sun following.
+// No hardware / ESP-IDF dependencies; host-testable and self-tested at boot.
+// See docs/ARCHITECTURE.md 4.3 and docs/CODE_MAP.md.
+
 // lb_solar.h - sunlight-adaptive CCT: sun elevation -> target mireds.
 // Pure math, no hardware, so it can be tested on the bench (and in a unit test)
 // without the sun. The board can only span its two channels:

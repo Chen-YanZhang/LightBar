@@ -1,3 +1,8 @@
+// @file evlog.h
+// Role: in-RAM event ring exposed by GET /api/log (64 entries, cleared on reboot).
+// Persistent boot/driver snapshots live in safety_sm's NVS `hist`; no NVS text log yet.
+// See docs/ARCHITECTURE.md 9 and docs/CODE_MAP.md.
+
 // evlog.h - in-RAM event ring log, readable at GET /api/log.
 //
 // Purpose: when the lamp "looks dead" and there is no serial console, this is

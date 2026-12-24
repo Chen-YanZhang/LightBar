@@ -1,3 +1,9 @@
+// @file tps92390.h
+// Role: TPS92390 register-level driver (TI SNVSBY7): I2C framing, fields,
+// fault clear, wait_ready. Datasheet-derived details and byte-order evidence below.
+// PCB3_3 quirks: EN hardwired, INT/PG/UVLO not wired; VINOCP is log-only.
+// See docs/HARDWARE_COMPAT.md 1/2/4/5 and docs/CODE_MAP.md.
+
 /* tps92390.h - TPS92390 6-channel boost LED driver (TI SNVSBY7) register driver.
  *
  * I2C protocol (DS 7.5.1): a write is 4 bytes on the wire

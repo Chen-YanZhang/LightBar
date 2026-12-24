@@ -1,4 +1,13 @@
-// lb_ota.c - see lb_ota.h
+// lb_ota.c - OTA core implementation (see lb_ota.h).
+//
+// Writes the inactive OTA slot from either a raw HTTP body (/update stream API)
+// or an HTTP URL (CLI `ota <url>`), then switches the boot partition and
+// reboots. Preconditions: not busy, not over-temperature; the lamp is inhibited
+// and forced off for the whole flash write. A freshly written image stays in
+// PENDING_VERIFY until app_main calls lb_ota_mark_valid(boot_ok) after 3 s; a
+// failed boot self-test triggers an immediate rollback. No secure boot/signing.
+// See docs/ARCHITECTURE.md 7, docs/TESTING.md 4.7, docs/CODE_MAP.md.
+
 #include "lb_ota.h"
 
 #include <stdio.h>

@@ -1,4 +1,19 @@
-// lightbar_out.c - see lightbar_out.h
+// lightbar_out.c - output stage: target, safety-gated apply, register mapping,
+// diagnostic drive, current ceiling and acoustic tuning (see lightbar_out.h).
+//
+// Data path: all sources (Matter, web, CLI, sun policy) only change s_target via
+// lightbar_out_set(); lightbar_out_apply() is the single place that writes
+// DISPLAY_BRT / USER_CONFIG1 / LED_CURR_CONFIG, and it refuses to write when the
+// safety gate is closed or s_inhibit is set. Register-level details are in
+// tps92390.h.
+//
+// PCB3_3 limits: EN is hardwired, so apply() can only make the output dark by
+// writing BRT=0 - it cannot disable the boost or clear an ALL_LED_FAULT latch;
+// string re-enable requires a VBUS power cycle. See docs/HARDWARE_COMPAT.md.
+// Diagnostic mode bypasses CCT mixing and ordinary level/level_cap; it is still
+// subject to the safety gate, over-temperature and critical faults.
+// See docs/ARCHITECTURE.md 4.4 and docs/CODE_MAP.md.
+
 #include "lightbar_out.h"
 #include "lightbar_mix.h"
 #include "tps92390.h"

@@ -1,3 +1,7 @@
+// @file ws2812.h
+// Role: RMT-driven WS2812C RGB LED driver (single fitted device; GRB byte order).
+// See docs/HARDWARE_COMPAT.md 9 and docs/CODE_MAP.md.
+
 // ws2812.h - RMT-driven WS2812C status/status-bar strip.
 // WS2812C takes its bytes in GRB order (that is the "C" difference); the API
 // below speaks RGB and reorders internally, so callers never think about it.

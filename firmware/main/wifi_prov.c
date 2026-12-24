@@ -1,4 +1,24 @@
-// wifi_prov.c - see wifi_prov.h
+// wifi_prov.c - first-run Wi-Fi provisioning, AP invariants, mDNS/DHCP naming
+// and the STA supervisor (see wifi_prov.h).
+//
+// Flow: no stored credentials -> open SoftAP "LightBar-ES-<MAC4>" + scan/join
+// API; credentials -> pure STA, with a 45 s supervisor that raises the AP if no
+// IP arrives. The device also derives its LAN name "lightbar-<MAC4>" (same four
+// hex digits as the SSID tail) from the softAP MAC, sets it as DHCP hostname and
+// publishes it through mDNS (delegated hostname on the Matter mDNS stack) plus
+// an _http._tcp service.
+//
+// Ghost-AP invariants (do not weaken):
+//  * stop_ap() always forces WIFI_MODE_STA (no "only if ours" gate);
+//  * AP_START with !s_ap_active is torn down immediately;
+//  * with credentials, wifi_prov_init() calls stop_ap() before the handler could
+//    see an AP restored by the driver (APSTA persisted in driver NVS);
+//  * GOT_IP stops our AP after a 15 s grace (page result), foreign AP immediately.
+//
+// Board: AP is OPEN (MAC password rejected: chicken-and-egg before first join);
+// no BLE; Matter rendezvous is IP/on-network. See docs/ARCHITECTURE.md 6,
+// docs/HARDWARE_COMPAT.md, docs/CODE_MAP.md.
+
 #include "wifi_prov.h"
 
 #include <stdio.h>
@@ -109,19 +129,26 @@ static void mdns_try_once(void)
     addr.addr.u_addr.ip4.addr = s_mdns_ip;
 
     if (s_mdns_host) {
-        /* DHKCP lease can change between reconnects - keep the record honest
-         * instead of leaving a stale address behind. */
+        /* A new DHCP lease means every client holding the old A record would
+         * keep dialling a dead address until the 120 s TTL expires. Withdraw
+         * the records first (mDNS "goodbye": TTL 0, which flushes caches
+         * immediately) and re-publish with the new address. */
         if (s_mdns_ip != s_mdns_ip_pub) {
-            (void)mdns_delegate_hostname_set_address(s_hostname, &addr);
-            s_mdns_ip_pub = s_mdns_ip;
-        }
-        if (s_mdns_http) {
+            if (s_mdns_http) {
+                (void)mdns_service_remove_for_host(s_hostname, "_http", "_tcp", s_hostname);
+                s_mdns_http = false;
+            }
+            (void)mdns_delegate_hostname_remove(s_hostname);
+            s_mdns_host = false;
+            ESP_LOGW(TAG, "IP changed - withdrew %s.local, re-publishing", s_hostname);
+        } else if (s_mdns_http) {
             if (s_mdns_retry != NULL) {
                 (void)esp_timer_stop(s_mdns_retry);
             }
             return;
         }
-    } else {
+    }
+    if (!s_mdns_host) {
         esp_err_t d = mdns_delegate_hostname_add(s_hostname, &addr);
         if (d != ESP_OK && d != ESP_ERR_INVALID_STATE) {
             if (s_mdns_warned++ < 3) {

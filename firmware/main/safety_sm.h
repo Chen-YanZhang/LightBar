@@ -1,10 +1,14 @@
-// safety_sm.h - M2: NVS flight recorder + fault-monitor state machine + CLI.
+// safety_sm.h - flight recorder (NVS), 1 Hz fault-monitor state machine, NVS
+// settings/target persistence, string re-probe and the serial CLI.
 //
-// Honest scope on PCB3_3: TPS EN is hardwired to VDD33, so the chip is
+// Honest scope on PCB3_3: TPS92390 EN is hardwired to VDD33, so the chip is
 // always hardware-armed whenever VBUS is present. Software cannot disconnect
 // outputs on this revision. "ARM_OK" therefore means "software gate open:
 // we may apply brightness/current writes", and VBUS removal remains the
-// physical kill switch until the new PCB wires EN to the MCU.
+// physical kill switch until a hardware revision wires EN to the MCU.
+// EN/INT/PG/UVLO/OUT4 limitations and workarounds: docs/HARDWARE_COMPAT.md.
+// See docs/ARCHITECTURE.md 4.5 and docs/CODE_MAP.md.
+
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

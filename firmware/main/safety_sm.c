@@ -1,5 +1,29 @@
-// safety_sm.c - M2 implementation: flight recorder (NVS), fault monitor FSM,
-// serial CLI (st/hist/clr/m1/help) over the USB-Serial-JTAG console.
+// safety_sm.c - safety flight recorder, 1 Hz fault monitor/state machine, NVS
+// settings/target persistence, string re-probe and the serial CLI.
+//
+// Responsibilities:
+//  * safety_sm_recorder_boot(): capture raw power-on chip state (NVS `hist`) and
+//    force DISPLAY_BRT=0 before anything else writes the drivers;
+//  * monitor_task(): 1 Hz poll of both TPS92390s + SHT4x, over-temperature
+//    hysteresis, LED string faults/ALL_LED_FAULT latch, chip stuck detection,
+//    USER_CONFIG1 loss detection; computes the software gate (ARM_OK etc.);
+//  * NVS (`lb` namespace): boot counter, 24-entry flight history, target/level
+//    cap/current/tuning/status-LED settings; light target saved ~5 s after last
+//    change; factory reset clears lcap/tune/lt_*/cur but keeps hist/status-LED;
+//  * string re-probe: only possible when EN is MCU-controlled
+//    (CONFIG_LB_REV_NEW); on PCB3_3 returns ESP_ERR_NOT_SUPPORTED;
+//  * console_task(): USB-Serial-JTAG CLI (`lb>`), see cmd_help().
+//
+// PCB3_3 hardware limits (docs/HARDWARE_COMPAT.md): TPS92390 EN is hardwired to
+// VDD33 (no software power-off / latch clear; ARM_OK is only the software gate);
+// INT/PG/UVLO are not wired (1 Hz polling instead of interrupts; VINOCP on this
+// board is log-only due to the shared VSENSE_P network); OUT4 floats so
+// INVSTRING is expected and ignored; LED faults are masked to 3 strings.
+//
+// Concurrency: I2C accesses take tps_bus_lock(); monitor task feeds the task
+// watchdog; evlog is mutex-protected; light target persistence is debounced so
+// a slider drag does not write NVS per step.
+// See docs/ARCHITECTURE.md 4.5, docs/HARDWARE_COMPAT.md, docs/CODE_MAP.md.
 
 #include <stdio.h>
 #include <stdlib.h>

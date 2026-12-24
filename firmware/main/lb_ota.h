@@ -1,3 +1,8 @@
+// @file lb_ota.h
+// Role: OTA core (write inactive slot, switch boot partition, rollback on failure).
+// Entry points: web POST /update raw stream, CLI `ota <url>`, Matter OTA Requestor.
+// See docs/ARCHITECTURE.md 7 and docs/TESTING.md.
+
 // lb_ota.h - OTA core: write the inactive slot, switch boot partition, and let
 // the bootloader roll back if the new image does not survive its own boot.
 //

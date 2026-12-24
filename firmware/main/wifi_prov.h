@@ -1,13 +1,17 @@
-// wifi_prov.h - first-run Wi-Fi provisioning without a phone app.
+// wifi_prov.h - Wi-Fi provisioning without a phone app: open SoftAP portal,
+// scan/join state API, STA supervisor, ghost-AP prevention, and LAN name/mDNS
+// (lightbar-XXXX) + DHCP hostname derived from the chip MAC.
 //
-// Flow: a device with no stored credentials raises a SoftAP, the user joins it
-// and opens the built-in page (http://192.168.4.1/setup), picks their network and
-// types the password. The page then shows the Matter pairing code so the device
-// can be added to Home Assistant straight afterwards.
+// Flow: no stored credentials -> device raises the open SoftAP "LightBar-ES-XXXX"
+// (XXXX = softAP MAC bytes 4/5); user joins it and opens http://192.168.4.1/ or
+// http://lightbar-XXXX.local/ to pick their network. With credentials it runs
+// pure STA; if no IP arrives within 45 s the supervisor raises the AP fallback.
+// Matter commissioning itself is IP/on-network (no BLE in this firmware) and is
+// handled by app_matter.cpp; this module only gets the device onto the LAN and
+// keeps its name.
 //
-// Matter itself still commissions over BLE (or over IP once it is on the LAN) -
-// this module only makes sure the device can reach the network without needing a
-// controller to hand it credentials first.
+// See docs/ARCHITECTURE.md 6, docs/CODE_MAP.md, docs/HTTP_API.md.
+
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

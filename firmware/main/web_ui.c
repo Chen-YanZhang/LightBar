@@ -1,14 +1,25 @@
-// web_ui.c - see web_ui.h
+// web_ui.c - built-in HTTP server: embedded web console + REST API (see web_ui.h).
 //
-// Serves three files embedded at build time via EMBED_TXTFILES
-// (main/web/index.html, style.css, app.js). The visual design follows the
-// WaterMonitor web-OTA page: Apple-ish light surface, 20px cards, blue accent,
-// dark mode. Functionality is this device's own: one raw-body upload that
-// writes the spare slot, with the browser never able to switch the boot
-// partition itself.
+// Serves the three files embedded via EMBED_TXTFILES (main/web/index.html,
+// style.css, app.js) and JSON endpoints for status/diagnostics, light/auto/
+// cap/current/tuning, status LED, Wi-Fi provisioning, Matter pairing window and
+// QR, OTA upload (/update raw body), factory reset and diagnostic drive.
 //
 // Security: none beyond esp_ota's image validation - plain HTTP, no password,
-// no signing, no TLS. Intended for a trusted LAN only.
+// no TLS, no auth on /update or any /api/*. Trusted LAN only.
+//
+// Concurrency: HTTP handlers run in the httpd task; they may call lightbar_out/
+// safety_sm/wifi_prov helpers, but must not call CHIP server APIs from this task
+// (app_matter.cpp posts WiFi/factory jobs to the Matter task and takes the CHIP
+// stack lock for pairing-window calls). `form_get()` is a non-destructive
+// urlencoded parser; `reg()` checks the silent handler-registration failure.
+//
+// Current-board behaviour exposed here: reprobe returns "EN hardwired" (ok=0);
+// diagnostic mode priority (normal light commands are ignored while diag is on,
+// explicit on=0 exits; /api/light returns applied=0 reason="diagnostic mode
+// active"); /api/status includes light target, Matter shadow and db_* readbacks.
+// See docs/HTTP_API.md, docs/ARCHITECTURE.md 8, docs/CODE_MAP.md.
+
 #include "web_ui.h"
 
 #include <stdio.h>
@@ -37,6 +48,8 @@
 #include "esp_wifi.h"
 #include "rgb_status.h"
 #include "evlog.h"
+#include "qr_svg.h"
+#include "nvs.h"
 #ifdef CONFIG_LB_REV_NEW
 #define LB_REPROBE_SUPPORTED 1
 #define LB_REV_NAME "PCB4"
@@ -142,7 +155,24 @@ static esp_err_t h_status(httpd_req_t *req)
     uint8_t sf_w = safety_sm_string_faults(0, &sk_w);
     uint8_t sf_c = safety_sm_string_faults(1, &sk_c);
 
-    char buf[1400];
+    /* Which name did the browser actually use? The Host header answers that,
+     * and it is the only honest thing to show in the UI: the "advertised name"
+     * is lightbar-XXXX.local regardless of how this page was reached. */
+    char host[64] = {0};
+    if (httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK || host[0] == '\0') {
+        snprintf(host, sizeof(host), "%s", "unknown");
+    }
+    /* What Matter currently publishes, next to what the lamp is doing. */
+    bool m_on = false;
+    uint8_t m_level = 0;
+    uint16_t m_mireds = 0;
+    lb_matter_get_shadow(&m_on, &m_level, &m_mireds);
+    bool d_on = m_on;
+    uint8_t d_level = m_level;
+    uint16_t d_mireds = m_mireds;
+    lb_matter_get_model(&d_on, &d_level, &d_mireds);
+
+    char buf[1500];
     int n = snprintf(buf, sizeof(buf),
                      "{\"version\":\"%s\",\"build\":\"%s\",\"state\":\"%s\","
                      "\"temp\":%.2f,\"temp_valid\":%d,\"heap\":%u,\"uptime\":%.0f,"
@@ -154,7 +184,8 @@ static esp_err_t h_status(httpd_req_t *req)
                      "\"fsm\":[%u,%u],\"driver\":\"%s\",\"level_cap\":%u,"
                      "\"current_code\":%u,\"chips_ack\":%d,\"ip\":\"%s\","
                      "\"ap_active\":%d,\"commissioned\":%d,\"led_brightness\":%u,\"led_quiet\":%d,"
-                     "\"hostname\":\"%s\",\"url\":\"http://%s.local/\","
+                     "\"hostname\":\"%s\",\"url\":\"http://%s.local/\",\"host\":\"%s\","
+                     "\"matter\":{\"on\":%d,\"level\":%u,\"mireds\":%u,\"db_on\":%d,\"db_level\":%u,\"db_mireds\":%u},"
                      "\"strings\":{\"n\":%d,\"warm\":{\"fault\":%u,\"kind\":%u},\"cold\":{\"fault\":%u,\"kind\":%u}},"
                      "\"reprobe\":%d,"
                      "\"rev\":\"%s\",\"hw\":{\"warm\":{\"mode\":%u,\"strings\":%u,\"boost_khz\":%u,\"pwm_hz\":%u,\"invstring\":%d},"
@@ -178,7 +209,9 @@ static esp_err_t h_status(httpd_req_t *req)
                      (int)wifi_prov_ap_active(), (int)lb_matter_commissioned(),
                      (unsigned)rgb_status_get_brightness(),
                       (int)rgb_status_get_quiet(),
-                     wifi_prov_hostname(), wifi_prov_hostname(),
+                     wifi_prov_hostname(), wifi_prov_hostname(), host,
+                     (int)m_on, (unsigned)m_level, (unsigned)m_mireds,
+                     (int)d_on, (unsigned)d_level, (unsigned)d_mireds,
                      CONFIG_LB_STRINGS_PER_CHIP, (unsigned)sf_w, (unsigned)sk_w, (unsigned)sf_c, (unsigned)sk_c,
                      (int)LB_REPROBE_SUPPORTED, LB_REV_NAME,
                      hw[0].mode_sel, hw_strings(hw[0].string_cfg), BOOST_KHZ[hw[0].boost_freq_sel], PWM_HZ[hw[0].pwm_freq_sel], hw_inv[0],
@@ -213,6 +246,8 @@ static esp_err_t h_diag(httpd_req_t *req)
     float t = safety_sm_board_temp(&v);
     char ip[16] = {0};
     (void)wifi_prov_ip(ip, sizeof(ip));
+    nvs_stats_t ns = {0};
+    bool nvs_ok = (nvs_get_stats(NULL, &ns) == ESP_OK);
     int rssi = 0;
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
@@ -246,7 +281,8 @@ static esp_err_t h_diag(httpd_req_t *req)
                      "\"temp\":%.2f,\"temp_valid\":%d,\"state\":\"%s\",\"overtemp\":%d,"
                      "\"crit_events\":%u,\"boots\":%u,\"boot_crcerr\":%d,"
                      "\"light\":{\"on\":%d,\"level\":%u,\"mireds\":%u},\"current_code\":%u,"
-                     "\"ip\":\"%s\",\"rssi\":%d,\"commissioned\":%d,\"regs\":{",
+                     "\"ip\":\"%s\",\"rssi\":%d,\"commissioned\":%d,"
+                     "\"nvs\":{\"ok\":%d,\"used\":%u,\"free\":%u,\"total\":%u,\"ns\":%u},\"regs\":{",
                      d ? d->version : "?", build, run ? run->label : "?",                     run ? run->address : 0, next ? next->label : "?", next ? next->address : 0,
                      (double)(esp_timer_get_time() / 1000000), (unsigned)esp_get_free_heap_size(),
                      (unsigned)esp_get_minimum_free_heap_size(),
@@ -254,7 +290,8 @@ static esp_err_t h_diag(httpd_req_t *req)
                      safety_sm_state_name(), (int)safety_sm_overtemp(), (unsigned)dg.crit_events,
                      (unsigned)dg.boots, (int)dg.boot_crcerr, (int)light.on, (unsigned)light.level,
                      (unsigned)light.mireds, (unsigned)(lightbar_out_current_code() << 4), ip, rssi,
-                     (int)lb_matter_commissioned());
+                     (int)lb_matter_commissioned(), (int)nvs_ok, (unsigned)ns.used_entries,
+                     (unsigned)ns.free_entries, (unsigned)ns.total_entries, (unsigned)ns.namespace_count);
 
     /* Bounded appends: snprintf returns the would-be length, so a truncated
      * write must clamp w to the buffer end instead of running cap - w negative. */
@@ -351,6 +388,23 @@ static esp_err_t h_light(httpd_req_t *req)
         if (mireds > LB_CT_WARM_MIREDS) mireds = LB_CT_WARM_MIREDS;
         /* manual colour wins: leave sun-following */
         solar_policy_note_manual_ct();
+    }
+    /* Diagnostic drive has priority over normal light commands (the page
+     * already says so). Ignore them instead of silently leaving the bench
+     * mode - only an explicit OFF may still exit it, matching the Matter side. */
+    {
+        lb_diag_drive_t dd;
+        lightbar_out_get_diag(&dd);
+        if (dd.on && on != 0) {
+            evlog("web", "light cmd ignored - diagnostic mode active");
+            char ibuf[200];
+            int in = snprintf(ibuf, sizeof(ibuf),
+                              "{\"applied\":0,\"reason\":\"diagnostic mode active\",\"on\":%d,\"level\":%d,"
+                              "\"mireds\":%d,\"auto\":%d}",
+                              (int)cur.on, (int)cur.level, (int)cur.mireds, (int)solar_policy_auto());
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_send(req, ibuf, in);
+        }
     }
     evlog("web", "light on=%d lvl=%d mi=%d%s", on, level, mireds, ct_given ? "" : " (ct kept)");
     lightbar_out_set(on != 0, (uint8_t)level, (uint16_t)mireds);
@@ -574,13 +628,13 @@ static esp_err_t h_prov_get(httpd_req_t *req)
     bool has_ip = wifi_prov_ip(ip, sizeof(ip));
     char manual[16] = {0}, qr[128] = {0};
     bool have_code = (lb_matter_setup_code(manual, sizeof(manual), qr, sizeof(qr)) == ESP_OK);
-    char buf[460];
+    char buf[520];
     int n = snprintf(buf, sizeof(buf),
                      "{\"state\":\"%s\",\"ap_active\":%d,\"ap_ssid\":\"%s\",\"ip\":\"%s\","
-                     "\"hostname\":\"%s\",\"url\":\"http://%s.local/\","
+                     "\"hostname\":\"%s\",\"url\":\"http://%s.local/\",\"host\":\"%s\","
                      "\"has_ip\":%d,\"manual_code\":\"%s\",\"qr\":\"%s\",\"commissioned\":%d}",
                      wifi_prov_state_name(), (int)wifi_prov_ap_active(), wifi_prov_ap_ssid(),
-                     ip, wifi_prov_hostname(), wifi_prov_hostname(),
+                     ip, wifi_prov_hostname(), wifi_prov_hostname(), wifi_prov_hostname(),
                      (int)has_ip, have_code ? manual : "", have_code ? qr : "",
                      (int)lb_matter_commissioned());
     httpd_resp_set_type(req, "application/json");
@@ -621,6 +675,144 @@ static esp_err_t h_prov_post(httpd_req_t *req)
     }
     ESP_LOGW(TAG, "provisioning request for \"%s\"", ssid);
     return httpd_resp_sendstr(req, "OK");
+}
+
+/* GET /api/qr : the Matter setup payload as a QR image, rendered on the device
+ * (qr_svg.c) so the web page needs no QR library and works fully offline.
+ * ?fmt=json returns the module matrix, which is what the test harness uses to
+ * prove the image really decodes back to the payload. */
+static esp_err_t h_qr(httpd_req_t *req)
+{
+    char manual[16] = {0}, qr[160] = {0};
+    /* While a window WE opened is active, the QR shows the temporary payload;
+     * otherwise it shows the permanent setup payload. */
+    uint32_t remaining = 0;
+    int ours = 0;
+    int open = lb_matter_pairing_state(&remaining, &ours);
+    if (open && ours) {
+        snprintf(qr, sizeof(qr), "%s", lb_matter_pairing_qr());
+    }
+    if (qr[0] == '\0' && lb_matter_setup_code(manual, sizeof(manual), qr, sizeof(qr)) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no payload");
+    }
+
+    int fmt_json = 0;
+    char query[64] = {0};
+    char val[16] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "fmt", val, sizeof(val)) == ESP_OK && strcmp(val, "json") == 0) {
+        fmt_json = 1;
+    }
+
+    if (fmt_json) {
+        unsigned char mods[32 * 32];
+        int size = 0;
+        if (qr_matrix_build(qr, mods, 32, &size) != 0) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "qr build failed");
+        }
+        char *buf = malloc(32 * 34 + 64);
+        if (buf == NULL) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+        }
+        int n = snprintf(buf, 64, "{\"payload\":\"%s\",\"size\":%d,\"rows\":[", qr, size);
+        for (int r = 0; r < size; r++) {
+            n += snprintf(buf + n, 40, "%s\"", (r == 0) ? "" : ",");
+            for (int c = 0; c < size; c++) {
+                buf[n++] = (char)('0' + mods[r * size + c]);
+            }
+            buf[n++] = '"';
+        }
+        n += snprintf(buf + n, 8, "]}");
+        httpd_resp_set_type(req, "application/json");
+        esp_err_t e = httpd_resp_send(req, buf, n);
+        free(buf);
+        return e;
+    }
+
+    char *svg = malloc(16384);
+    if (svg == NULL) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
+    }
+    int n = qr_svg_build(qr, svg, 16384);
+    if (n < 0) {
+        free(svg);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "qr build failed");
+    }
+    httpd_resp_set_type(req, "image/svg+xml");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t e = httpd_resp_send(req, svg, n);
+    free(svg);
+    return e;
+}
+
+/* GET /api/pairing : commissioning-window state plus the code to show.
+ * "ours" = this device opened it (so we know the temporary code); if another
+ * ecosystem opened it, only that ecosystem knows and shows the code. */
+static bool read_small_body(httpd_req_t *req, char *buf, size_t len);   /* defined below */
+
+static esp_err_t h_pairing_get(httpd_req_t *req)
+{
+    uint32_t remaining = 0;
+    int ours = 0;
+    int open = lb_matter_pairing_state(&remaining, &ours);
+
+    char manual[16] = {0}, qr[160] = {0};
+    if (open && ours) {
+        snprintf(manual, sizeof(manual), "%s", lb_matter_pairing_manual());
+        snprintf(qr, sizeof(qr), "%s", lb_matter_pairing_qr());
+    } else {
+        (void)lb_matter_setup_code(manual, sizeof(manual), qr, sizeof(qr));
+    }
+
+    char buf[480];
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"open\":%d,\"ours\":%d,\"remaining\":%u,\"manual\":\"%s\",\"qr\":\"%s\",\"commissioned\":%d}",
+                     open, ours, (unsigned)remaining, manual, qr, (int)lb_matter_commissioned());
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, buf, n);
+}
+
+/* POST /api/pairing action=open[&secs=600] | action=close */
+static esp_err_t h_pairing_post(httpd_req_t *req)
+{
+    char body[96] = {0};
+    (void)read_small_body(req, body, sizeof(body));
+
+    char act[16] = {0};
+    if (!form_get(body, "action", act, sizeof(act))) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "action required");
+    }
+
+    char buf[360];
+    int n;
+    if (strcmp(act, "close") == 0) {
+        (void)lb_matter_close_pairing_window();
+        evlog("web", "pairing window closed by user");
+        n = snprintf(buf, sizeof(buf), "{\"ok\":1,\"open\":0}");
+    } else {
+        uint16_t secs = 600;
+        char sv[8] = {0};
+        if (form_get(body, "secs", sv, sizeof(sv))) {
+            int v = atoi(sv);
+            if (v >= 180 && v <= 900) {
+                secs = (uint16_t)v;
+            }
+        }
+        char manual[16] = {0}, qr[160] = {0};
+        esp_err_t e = lb_matter_open_pairing_window(secs, manual, sizeof(manual), qr, sizeof(qr), NULL);
+        if (e == ESP_OK) {
+            evlog("web", "pairing window opened by user (%us)", (unsigned)secs);
+            n = snprintf(buf, sizeof(buf), "{\"ok\":1,\"manual\":\"%s\",\"qr\":\"%s\",\"remaining\":%u}",
+                         manual, qr, (unsigned)secs);
+        } else if (e == ESP_ERR_INVALID_STATE) {
+            n = snprintf(buf, sizeof(buf), "{\"ok\":0,\"err\":\"busy\"}");
+        } else {
+            n = snprintf(buf, sizeof(buf), "{\"ok\":0,\"err\":\"failed\"}");
+        }
+    }
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, buf, n);
 }
 
 /* Registering more handlers than max_uri_handlers fails *silently* (the request
@@ -892,6 +1084,11 @@ esp_err_t web_ui_start(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.lru_purge_enable = true;
     cfg.stack_size = 6144;
+    /* 7 sockets (the default) is what a browser happily fills with keep-alive
+     * connections; combined with lwIP's own pool that left new connections
+     * queued for over a second. 6 is enough for a phone + a laptop tab and
+     * leaves sockets for Matter/mDNS/DHCP. */
+    cfg.max_open_sockets = 6;
     cfg.max_uri_handlers = 24; /* 20 registered below + headroom; reg() logs if exceeded */
     esp_err_t e = httpd_start(&s_server, &cfg);
     if (e != ESP_OK) {
@@ -917,6 +1114,9 @@ esp_err_t web_ui_start(void)
     httpd_uri_t u_cur = { .uri = "/api/cur", .method = HTTP_POST, .handler = h_cur };
     httpd_uri_t u_rep = { .uri = "/api/strings/reprobe", .method = HTTP_POST, .handler = h_reprobe };
     httpd_uri_t u_dd = { .uri = "/api/diagdrive", .method = HTTP_POST, .handler = h_diagdrive };
+    httpd_uri_t u_qr = { .uri = "/api/qr", .method = HTTP_GET, .handler = h_qr };
+    httpd_uri_t u_pair = { .uri = "/api/pairing", .method = HTTP_GET, .handler = h_pairing_get };
+    httpd_uri_t u_pairp = { .uri = "/api/pairing", .method = HTTP_POST, .handler = h_pairing_post };
     reg(s_server, &u_index);
     reg(s_server, &u_css);
     reg(s_server, &u_js);
@@ -936,6 +1136,9 @@ esp_err_t web_ui_start(void)
     reg(s_server, &u_cur);
     reg(s_server, &u_rep);
     reg(s_server, &u_dd);
+    reg(s_server, &u_qr);
+    reg(s_server, &u_pair);
+    reg(s_server, &u_pairp);
     ESP_LOGI(TAG, "web UI on port %d: console at / , apis /api/{status,diag,log,light,auto,cap,cur,tune,led,scan,prov,factory_reset} (no auth: LAN only)",
              cfg.server_port);
     return ESP_OK;

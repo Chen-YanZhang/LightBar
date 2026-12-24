@@ -1,11 +1,31 @@
-/* LightBar device console.
+/* LightBar device console (web/app.js).
  *
- * One page, four tabs: overview (state + light control), update (OTA), wifi
- * (provisioning + Matter code), advanced (runtime parameters, driver registers,
- * fault history - the debug view).
+ * One page, five tabs: overview (state + light control), update (OTA), wifi
+ * (provisioning + LAN name), help (status-LED legend, LED brightness/quiet),
+ * advanced (runtime parameters, driver registers, fault history, diagnostic
+ * drive - the debug view).
  *
  * Everything the page needs is a plain GET returning JSON, so the same endpoints
- * can be polled by an engineer over a tunnel.
+ * can be polled by an engineer over a tunnel. It deliberately keeps no second
+ * copy of device state: polling overwrites controls unless the user is dragging
+ * (suppressControl / *Touched guards); light changes in the other direction go
+ * out through api/light, api/auto, api/led, api/diagdrive, api/pairing.
+ *
+ * Important behaviours encoded here (see docs/ARCHITECTURE.md 4, 5, 8):
+ *  - the header badge shows the Host actually used for this page (status.host),
+ *    not a hard-coded .local name;
+ *  - status-LED quiet mode is derived from the inverse of the device's `led_quiet`
+ *    field (the switch means "solid on");
+ *  - diagnostic mode: normal light commands are ignored by the device; the
+ *    page locks the light card and explains that App "off" exits diag;
+ *  - Matter pairing card: default code/QR from /api/pairing; "open" asks the
+ *    device for a random temporary code, "busy" means another ecosystem owns the
+ *    window and the user must use the code shown there;
+ *  - theme: header sun/moon toggles localStorage('lb-theme'); double-click
+ *    returns to system auto. The same logic is mirrored in index.html's inline
+ *    head script (no flash) - keep both in sync.
+ *
+ * See docs/HTTP_API.md for every endpoint and field.
  */
 (function () {
   'use strict';
@@ -90,7 +110,12 @@
     else if (j.state === 'BLOCKED_CRCERR') cls = 'warn';
     $('dot').className = 'status-dot ' + cls;
 
-    $('net-badge').textContent = j.ip ? ('已联网 ' + (j.hostname ? j.hostname + '.local' : j.ip)) : (j.ap_active ? '配置模式' : '未联网');
+    /* Show what THIS page was actually opened with (the Host header), not the
+     * advertised name - those differ when the same device is reached by IP,
+     * by the bare DHCP name, or by the .local name. */
+    var used = (j.host && j.host !== 'unknown') ? j.host : j.ip;
+    $('net-badge').textContent = j.ip ? ('已联网 ' + used) : (j.ap_active ? '配置模式' : '未联网');
+    $('net-badge').title = used + (j.ip ? ' · IP ' + j.ip : '');
     var apiIp = j.ip || (j.ap_active ? '192.168.4.1' : location.hostname);
     $('api-base').textContent = 'http://' + apiIp + '/';
     Array.prototype.forEach.call(document.querySelectorAll('.api-ip'), function (el) { el.textContent = apiIp; });
@@ -426,6 +451,61 @@
     fetch('api/scan?start=1', { cache: 'no-store' }).catch(function () {});
     pollScan();
   }
+  /* ---------------------------------------------------------- Matter pairing
+   * The card shows the permanent setup code / QR by default. Opening a window
+   * makes the DEVICE generate a fresh random passcode (shown here), which is
+   * what a second ecosystem consumes. Only one window can exist; if another
+   * ecosystem opened it we do not know the code and must say so. */
+  var pairQrKey = '';
+  function mmss(s) {
+    var m = Math.floor(s / 60), r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+  function pollPairing() {
+    fetch('api/pairing', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      $('manual-code').textContent = j.manual || '—';
+      var key = (j.ours && j.open ? 'temp-' + j.qr : 'setup');
+      if (key !== pairQrKey) { pairQrKey = key; $('pair-qr').src = 'api/qr?k=' + encodeURIComponent(key); }
+      if (!j.open) {
+        $('pair-state').textContent = j.commissioned ? '未开窗' : '首次配网';
+        $('pair-note').textContent = '';
+        $('pair-open').hidden = false;
+        $('pair-close').hidden = true;
+        $('code-note').textContent = j.commissioned
+          ? '设备已加入 Matter。要再加入其他生态(App)，点上面的按钮生成一个临时随机码。'
+          : '当前未加入任何 Matter 生态，用上面的码添加即可。';
+      } else if (j.ours) {
+        $('pair-state').textContent = '配对窗口开启 ' + mmss(j.remaining || 0);
+        $('pair-note').textContent = '这是本次临时码，过期作废。';
+        $('pair-open').hidden = true;
+        $('pair-close').hidden = false;
+        $('code-note').textContent = '在要加入的生态(App)里添加设备，扫上面的二维码或输入这个临时配对码。';
+      } else {
+        $('pair-state').textContent = '配对窗口开启(由其他生态)';
+        $('pair-note').textContent = '请使用对方界面显示的配对码。';
+        $('pair-open').hidden = true;
+        $('pair-close').hidden = true;
+        $('code-note').textContent = '配对窗口已由其他生态(管理员)打开，请在那边的界面里查看并输入它显示的配对码；本页无法得知该码。';
+      }
+    }).catch(function () {});
+  }
+  $('pair-open').addEventListener('click', function () {
+    var b = this; b.disabled = true; $('pair-note').textContent = '正在打开…';
+    fetch('api/pairing', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'action=open&secs=600' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        b.disabled = false;
+        if (j.ok) { pairQrKey = ''; pollPairing(); }
+        else if (j.err === 'busy') { $('pair-note').textContent = '配对窗口已由其他生态(管理员)打开，请使用对方界面显示的配对码。'; }
+        else { $('pair-note').textContent = '打开失败(可能尚未加入任何生态)。'; }
+      })
+      .catch(function () { b.disabled = false; $('pair-note').textContent = '请求失败。'; });
+  });
+  $('pair-close').addEventListener('click', function () {
+    fetch('api/pairing', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'action=close' })
+      .then(function (r) { return r.json(); }).then(function () { pairQrKey = ''; pollPairing(); }).catch(function () {});
+  });
+
   function pollProv() {
     fetch('api/prov', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
       lastProv = j;
@@ -439,9 +519,7 @@
           ? ('以后固定用这个地址访问，不用记 IP：' + j.url + '（当前 IP ' + j.ip + '）')
           : ('配好网后，可在同一局域网的浏览器打开：' + j.url + '（现在是配网热点模式，也可用 http://192.168.4.1/）');
       }
-      if (j.manual_code) { $('manual-code').textContent = j.manual_code; }
-      $('code-note').textContent = j.commissioned ? '设备已加入 Matter fabric。'
-        : '当前未加入任何 fabric，配对码输入后即可添加。';
+      pollPairing();
       var st = j.state;
       if (st === 'connecting') { $('prov-text').textContent = '正在加入网络，约需 10 秒…'; $('prov-bar').value = 55; }
       else if (st === 'connected') { $('prov-text').textContent = '连接成功，设备地址 ' + (j.ip || '—'); $('prov-bar').value = 100; }
@@ -624,7 +702,7 @@
       $('dd-warm').value = d.warm; $('dd-warm-val').textContent = d.warm + '%';
       $('dd-cold').value = d.cold; $('dd-cold-val').textContent = d.cold + '%';
     }
-    $('dd-note').textContent = d.on ? '诊断模式生效中,概览页的灯光控制暂不作用。' : '';
+    $('dd-note').textContent = d.on ? '诊断模式生效中:App/概览的亮度色温命令被忽略(在 App 里关灯会退出),关闭本开关恢复正常。' : '';
     var lightCard = $('level').closest('.card');
     if (lightCard) lightCard.classList.toggle('diag-locked', !!d.on);
     $('on-sw').disabled = !!d.on;

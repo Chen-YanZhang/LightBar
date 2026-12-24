@@ -1,3 +1,7 @@
+# LightBar Kconfig: menu "LightBar" (idf.py menuconfig).
+# Defaults live in sdkconfig.defaults; sdkconfig itself is generated and not committed.
+# IMPORTANT (PCB3_3): keep CONFIG_LB_REV_NEW=n - the current board does not have
+# TPS92390 EN/INT or CH224K PG wired to the MCU; see docs/HARDWARE_COMPAT.md.
 menu "LightBar"
 
     config LB_REV_NEW

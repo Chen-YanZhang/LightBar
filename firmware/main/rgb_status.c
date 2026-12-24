@@ -1,4 +1,5 @@
-// rgb_status.c - see rgb_status.h
+// rgb_status.c - WS2812C status LED (see rgb_status.h).
+//
 // Colour language (deliberate, keep it stable so it can be memorised; the web
 // page "说明" tab documents exactly this list):
 //   magenta  solid  neither TPS92390 ACKs (bus dead / chips unpowered)
@@ -12,6 +13,12 @@
 // Quiet mode (web switch, persisted): suppresses ONLY the white-solid
 // "running normally" presentation (LED stays dark = nothing to report).
 // Everything else listed above is an event and remains visible.
+//
+// Hardware: PCB3_3 has ONE WS2812C on GPIO15 powered from 3.3 V (no strip/matrix);
+// CONFIG_LB_WS2812_COUNT=1. rgb_status_poll() is called at 1 Hz by the monitor
+// task; brightness 0 turns the LED fully off (including fault colours).
+// See docs/HARDWARE_COMPAT.md 9, docs/ARCHITECTURE.md 4.6, docs/CODE_MAP.md.
+
 #include "rgb_status.h"
 #include "sdkconfig.h"
 #include "esp_log.h"

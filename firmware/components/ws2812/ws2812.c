@@ -1,4 +1,12 @@
-// ws2812.c - see ws2812.h
+// ws2812.c - RMT WS2812C driver (see ws2812.h).
+//
+// Uses the ESP-IDF RMT TX encoder to emit 24-bit GRB frames at a 10 MHz tick;
+// the API takes RGB and reorders internally. The board fits ONE WS2812C on
+// GPIO15 (3.3 V), so the strip length is normally 1; brightness and the colour
+// language are owned by rgb_status.c. Hardware limit: no 5 V rail / level
+// shifter on the status LED; see docs/HARDWARE_COMPAT.md 9.
+// See docs/CODE_MAP.md.
+
 #include "ws2812.h"
 #include <string.h>
 #include "esp_heap_caps.h"

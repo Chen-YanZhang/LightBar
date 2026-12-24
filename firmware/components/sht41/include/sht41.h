@@ -1,3 +1,8 @@
+// @file sht41.h
+// Role: SHT4x-family temperature/humidity driver (fitted part: SHT40, AD1F, 0x44).
+// Component name is historical; the command set is common to SHT40/SHT41/SHT45.
+// See docs/HARDWARE_COMPAT.md 10 and docs/CODE_MAP.md.
+
 // sht41.h - Sensirion SHT4x family driver (SHT40 is the part fitted on this board).
 //
 // The component keeps the historical name "sht41", but everything here follows

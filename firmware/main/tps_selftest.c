@@ -1,3 +1,9 @@
+// @file tps_selftest.c
+// Role: optional bench register selftest (CLI `m1`; boot only if CONFIG_LB_BOOT_SELFTEST).
+// Safety contract: BRT=0 first, current code <= LB_CODE_MAX, hands chips back to lightbar_out.
+// PCB3_3: VINOCP/UVLO expectations are hardware-limited; see docs/HARDWARE_COMPAT.md.
+// See docs/CODE_MAP.md and docs/TESTING.md.
+
 // tps_selftest.c v3 - TPS92390 functional probing.
 //
 // SAFETY CONTRACT (why v3 differs from v2):

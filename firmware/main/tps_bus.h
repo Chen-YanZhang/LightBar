@@ -1,4 +1,11 @@
-// tps_bus.h - shared I2C bus + both TPS92390 devices, mutex-protected access.
+// tps_bus.h - shared I2C bus + both TPS92390 devices + SHT4x handle, with a
+// mutex (`tps_bus_lock`/`tps_bus_unlock`) protecting all bus access.
+//
+// PCB3_3: TPS92390 INT is not wired and PD PG is not connected; drivers are
+// reached only over I2C. Bus pins: SDA=GPIO22, SCL=GPIO21 (see board_pins.h).
+// Callers must hold the lock for every tps92390_*/sht41_* call.
+// See docs/HARDWARE_COMPAT.md 2, docs/ARCHITECTURE.md, docs/CODE_MAP.md.
+
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

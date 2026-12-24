@@ -1,3 +1,7 @@
+// @file solar_policy.h
+// Role: sun-following CCT policy (owns mireds only; manual CCT write disables auto).
+// See docs/ARCHITECTURE.md 4.3 and docs/CODE_MAP.md.
+
 // solar_policy.h - sun-adaptive CCT policy task.
 // Owns the mireds target ONLY: it never touches on/level, and every write goes
 // through lightbar_out (i.e. the safety gate). A controller setting colour

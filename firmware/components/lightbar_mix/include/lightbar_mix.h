@@ -1,3 +1,7 @@
+// @file lightbar_mix.h
+// Role: pure-math CCT mixing (Matter level + mireds -> warm/cold channel drive).
+// See docs/ARCHITECTURE.md 4.4 and docs/CODE_MAP.md.
+
 // lightbar_mix.h - pure math: Matter-style level + colour temperature ->
 // warm/cold channel brightness. No ESP / no I2C dependencies (host-testable).
 //

@@ -1,3 +1,14 @@
+// lightbar_mix.c - CCT mixing and perceptual level mapping (see lightbar_mix.h).
+//
+// Two-channel luminaire (warm 2700 K + cold 5000 K): converts a Matter-style
+// level (0..254) and colour temperature (mireds) into two 16-bit DISPLAY_BRT
+// values. The perceptual level curve is a gamma-2 approximation rescaled to
+// 0..65535; the CCT crossfade keeps total output roughly constant.
+//
+// Pure maths, no ESP-IDF or hardware dependencies: host-testable and checked by
+// lb_mix_selftest() at boot.
+// See docs/ARCHITECTURE.md 4.4, docs/HARDWARE_COMPAT.md 7, docs/CODE_MAP.md.
+
 #include "lightbar_mix.h"
 
 static uint32_t clamp_u32(uint32_t v, uint32_t lo, uint32_t hi)
