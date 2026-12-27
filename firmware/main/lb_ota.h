@@ -12,9 +12,9 @@
 //     can ever become the boot partition;
 //   * a new image that panics before marking itself valid rolls back on the next
 //     reset (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is on);
-//   * OTA is refused while the board is over-temperature or the drivers are
-//     reporting critical faults, and the light outputs are forced off for the
-//     whole flash write.
+//   * OTA is refused while the board is over-temperature (critical driver
+//     faults do NOT block it, see ota_precheck in lb_ota.c), and the light
+//     outputs are forced off for the whole flash write.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

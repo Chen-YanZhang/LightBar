@@ -31,6 +31,8 @@
 #include <inttypes.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/freertos_debug.h"
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "esp_system.h"
@@ -55,6 +57,7 @@
 #include "lb_ota.h"
 #include "rgb_status.h"
 #include "safety_sm.h"
+#include "web_ui.h"
 #include "evlog.h"
 #include "driver/gpio.h"
 
@@ -85,10 +88,24 @@ static uint32_t s_boost_warn_events;
 static uint32_t s_por_events;       /* silent chip resets detected via USER_CONFIG1 */
 static uint32_t s_led_clear_events; /* LED string fault edges seen */
 
-typedef enum { SM_BOOT, SM_NOCHIPS, SM_DISARMED, SM_BLOCKED_CRCERR, SM_ARM_OK } sm_t;
-static const char *const SM_NAME[] = { "BOOT", "NOCHIPS", "DISARMED", "BLOCKED_CRCERR", "ARM_OK" };
+typedef enum { SM_BOOT, SM_NOCHIPS, SM_DISARMED, SM_BLOCKED_CRCERR, SM_FAULT_LOCKOUT, SM_ARM_OK } sm_t;
+static const char *const SM_NAME[] = { "BOOT", "NOCHIPS", "DISARMED", "BLOCKED_CRCERR", "FAULT_LOCKOUT", "ARM_OK" };
 static sm_t s_state = SM_BOOT;
 static uint16_t s_prev_crit_chip[2];
+
+/* Bounded automatic retry after a critical fault. Every time the gate re-opens
+ * after a critical fault closed it counts as one retry. When a critical fault
+ * closes the gate again with CRIT_RETRY_MAX retries already used, the outputs
+ * stay off (state FAULT_LOCKOUT) until a reboot or the CLI command `clr`. The
+ * count returns to 0 after CRIT_RETRY_CLEAR_S seconds of fault-free running
+ * with the lamp lit; those seconds add up across on/off sessions, and a
+ * critical fault that closes the gate starts them again. */
+#define CRIT_RETRY_MAX     5
+#define CRIT_RETRY_CLEAR_S 600
+static uint8_t s_crit_retries;      /* automatic re-arms used so far */
+static bool s_crit_retry_pending;   /* a critical fault closed the gate: the next re-arm is a retry */
+static bool s_crit_lockout;         /* retries used up: no automatic re-arm any more */
+static uint16_t s_crit_clean_s;     /* lit, fault-free seconds since a critical fault last closed the gate */
 static lb_target_t s_saved;          /* light target restored from NVS at boot */
 static bool s_saved_valid;
 static lb_target_t s_last_seen;      /* for change detection -> debounced NVS save */
@@ -141,8 +158,20 @@ static const char *reason_name(uint32_t r)
     }
 }
 
+/* Set while a factory reset is under way: the keys it erased must not be
+ * written back by a save that runs before the chip restarts. */
+static bool s_factory_wipe;
+
+/* Per-preset brightness memory (1..254): sun 78%, read 85%, focus 100%, night 18%. */
+static uint8_t s_preset_mem[4] = { 198, 216, 254, 46 };
+static uint8_t s_preset_active = 255; /* 0..3, or 255 = manual */
+static const char *const k_preset_keys[4] = { "mem_sun", "mem_read", "mem_focus", "mem_night" };
+
 static void nvs_save(void)
 {
+    if (s_factory_wipe) {
+        return;
+    }
     nvs_handle_t h;
     if (nvs_open("lb", NVS_READWRITE, &h) != ESP_OK) {
         return;
@@ -161,6 +190,10 @@ static void nvs_save(void)
     nvs_set_u8(h, "lt_on", lt.on ? 1 : 0);
     nvs_set_u8(h, "lt_lv", lt.level);
     nvs_set_u16(h, "lt_mi", lt.mireds);
+    for (int i = 0; i < 4; i++) {
+        nvs_set_u8(h, k_preset_keys[i], s_preset_mem[i]);
+    }
+    nvs_set_u8(h, "cur_pre", s_preset_active);
     nvs_commit(h);
     nvs_close(h);
 }
@@ -168,6 +201,46 @@ static void nvs_save(void)
 void safety_sm_save_settings(void)
 {
     nvs_save();
+}
+
+void safety_sm_get_presets(uint8_t mem[4], uint8_t *active)
+{
+    if (mem) {
+        memcpy(mem, s_preset_mem, sizeof(s_preset_mem));
+    }
+    if (active) {
+        *active = s_preset_active;
+    }
+}
+
+void safety_sm_set_preset_mem(uint8_t idx, uint8_t level, bool set_active)
+{
+    if (idx >= 4) {
+        return;
+    }
+    if (level < 1) {
+        level = 1;
+    } else if (level > 254) {
+        level = 254;
+    }
+    bool changed = (s_preset_mem[idx] != level);
+    s_preset_mem[idx] = level;
+    if (set_active && s_preset_active != idx) {
+        s_preset_active = idx;
+        changed = true;
+    }
+    if (changed) {
+        nvs_save();
+    }
+}
+
+void safety_sm_set_active_preset(uint8_t idx)
+{
+    uint8_t next = (idx < 4) ? idx : 255;
+    if (s_preset_active != next) {
+        s_preset_active = next;
+        nvs_save();
+    }
 }
 
 static void nvs_load(void)
@@ -219,6 +292,16 @@ static void nvs_load(void)
             }
             memset(s_hist, 0, sizeof(s_hist));
             s_hist_n = 0;
+        }
+        uint8_t cur_pre = 255;
+        for (int i = 0; i < 4; i++) {
+            uint8_t pm = 0;
+            if (nvs_get_u8(h, k_preset_keys[i], &pm) == ESP_OK && pm >= 1 && pm <= 254) {
+                s_preset_mem[i] = pm;
+            }
+        }
+        if (nvs_get_u8(h, "cur_pre", &cur_pre) == ESP_OK && cur_pre < 4) {
+            s_preset_active = cur_pre;
         }
         nvs_close(h);
     }
@@ -326,8 +409,17 @@ void safety_sm_recorder_boot(void)
  *   temp <= LB_OT_CLEAR_C  -> clear after OT_CLEAR_SAMPLES consecutive samples
  *                             (hysteresis, so a lamp parked at the limit does
  *                             not switch on/off continuously)
- * A failing sensor is logged but never opens the gate by itself: the drivers'
- * own TSD (BOOST_STATUS bit15) remains the last line of defence. */
+ *   no reading             -> after TEMP_LOST_SAMPLES failed samples in a row
+ *                             the temperature counts as unknown: the last value
+ *                             is no longer reported as valid and LB_ST_NO_TEMP
+ *                             is asserted (status LED blinks red) until
+ *                             TEMP_BACK_SAMPLES good samples in a row arrive.
+ *                             Outputs remain allowed (software gate stays open)
+ *                             with over-temperature protection degraded. A
+ *                             sensor that did not answer the boot probe is
+ *                             probed again every second.
+ * The drivers' own TSD (BOOST_STATUS bit15) remains as a last-resort backup
+ * while board temperature is unavailable. */
 static float s_board_temp;
 static bool s_board_temp_valid;
 static bool s_ot_latched;
@@ -335,8 +427,12 @@ static uint8_t s_ot_clear_cnt;
 static uint8_t s_temp_fail_cnt;
 static int s_ot_trip_override; /* 0 = use Kconfig; >0 = runtime test threshold */
 
-#define OT_CLEAR_SAMPLES 3
-#define OT_FAIL_WARN     5
+#define OT_CLEAR_SAMPLES  3
+#define TEMP_LOST_SAMPLES 5 /* failed readings in a row before the temperature counts as unknown */
+#define TEMP_BACK_SAMPLES 3 /* good readings in a row before it counts as known again */
+
+static bool s_temp_ok;      /* a current board temperature exists (gate condition) */
+static uint8_t s_temp_good_cnt = TEMP_BACK_SAMPLES - 1; /* at boot the first good reading is enough */
 
 static int ot_trip_c(void)
 {
@@ -355,26 +451,46 @@ static int ot_clear_c(void)
 
 static void thermal_poll(void)
 {
-    if (!tps_bus_sht41_present()) {
-        return;
-    }
     float t = 0.0f, h = 0.0f;
+    esp_err_t e = ESP_ERR_NOT_FOUND;
     tps_bus_lock();
-    esp_err_t e = sht41_measure(tps_bus_sht41(), &t, &h);
+    /* A sensor that did not answer the boot probe is probed again on every
+     * cycle: one noisy power-up must not cost the lamp its temperature. */
+    if (tps_bus_sht41_present() || tps_bus_sht41_reprobe()) {
+        e = sht41_measure(tps_bus_sht41(), &t, &h);
+    }
     tps_bus_unlock();
     if (e != ESP_OK) {
+        s_temp_good_cnt = 0;
         if (s_temp_fail_cnt < 255) {
             s_temp_fail_cnt++;
         }
-        if (s_temp_fail_cnt == OT_FAIL_WARN) {
-            ESP_LOGW(TAG, "board temp sensor failing (%s) - overtemp protection degraded",
-                     esp_err_to_name(e));
+        if (s_temp_fail_cnt == TEMP_LOST_SAMPLES) {
+            /* The last reading is stale: stop reporting it, warn via red blink.
+             * Outputs remain allowed per board policy (overtemp degraded). */
+            s_board_temp_valid = false;
+            if (s_temp_ok) {
+                s_temp_ok = false;
+                s_crit_events++;
+            }
+            ESP_LOGW(TAG, "board temperature unreadable for %d samples (%s) - outputs remain allowed, "
+                          "overtemp protection degraded (status LED red blink)",
+                     TEMP_LOST_SAMPLES, esp_err_to_name(e));
+            evlog("sm", "no board temp (%s) - overtemp degraded", esp_err_to_name(e));
         }
         return;
     }
     s_temp_fail_cnt = 0;
     s_board_temp = t;
-    s_board_temp_valid = true;
+    if (!s_temp_ok && ++s_temp_good_cnt >= TEMP_BACK_SAMPLES) {
+        s_temp_ok = true;
+        ESP_LOGI(TAG, "board temperature available (%.1f C)", t);
+        evlog("sm", "board temp restored (%.1f C)", t);
+    }
+    /* Reported as valid only while it is trusted for the gate, so the page never
+     * shows a good-looking temperature next to outputs that are off for the lack
+     * of one (recovery count still running, a sensor that fails every other read). */
+    s_board_temp_valid = s_temp_ok;
 
     if (!s_ot_latched) {
         if (t >= (float)ot_trip_c()) {
@@ -534,17 +650,109 @@ esp_err_t safety_sm_reprobe_strings(void)
 #endif
 }
 
+/* BOOST_STATUS reads that failed in a row, per chip (see monitor_task). */
+#define BST_UNREAD_MAX 3
+static uint8_t s_bst_unread[2];
+
+static TaskHandle_t s_mon_task;
+static TaskHandle_t s_cli_task;
+
+static void measure_task_stack(TaskHandle_t h, uint32_t total_cfg, lb_stack_info_t *out)
+{
+    out->total = total_cfg;
+    out->free = 0;
+    out->min = 0;
+    if (h == NULL) {
+        return;
+    }
+    out->min = (uint32_t)(uxTaskGetStackHighWaterMark(h) * sizeof(StackType_t));
+    StackType_t *start = xTaskGetStackStart(h);
+    if (start == NULL) {
+        out->free = out->min;
+        return;
+    }
+    uintptr_t lo = (uintptr_t)start;
+    uintptr_t sp = 0;
+    if (h == xTaskGetCurrentTaskHandle()) {
+        volatile uint8_t marker = 0;
+        sp = (uintptr_t)&marker;
+    } else {
+        TaskSnapshot_t snap = { 0 };
+        vTaskSuspendAll();
+        BaseType_t ok = vTaskGetSnapshot(h, &snap);
+        xTaskResumeAll();
+        if (ok == pdTRUE) {
+            sp = (uintptr_t)snap.pxTopOfStack;
+        }
+    }
+    if (sp > lo) {
+        uint32_t cur = (uint32_t)(sp - lo);
+        if (total_cfg > 0 && cur > total_cfg) {
+            cur = total_cfg;
+        }
+        out->free = cur;
+    } else {
+        out->free = out->min;
+    }
+    if (out->free < out->min) {
+        out->min = out->free;
+    }
+}
+
+void safety_sm_stacks(lb_stacks_t *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    measure_task_stack(s_mon_task, 4096u, &out->lmon);
+    measure_task_stack(s_cli_task, 4096u, &out->lcli);
+    measure_task_stack((TaskHandle_t)solar_policy_task_handle(), 3072u, &out->solar);
+    measure_task_stack((TaskHandle_t)web_ui_task_handle(), 6144u, &out->httpd);
+    measure_task_stack((TaskHandle_t)lb_matter_task_handle(), CONFIG_CHIP_TASK_STACK_SIZE, &out->matter);
+}
+
+static void stack_low_check(void)
+{
+    static uint8_t s_warned;
+    lb_stacks_t stk;
+    safety_sm_stacks(&stk);
+    const struct { const char *name; uint32_t hwm; uint8_t bit; } items[] = {
+        { "lmon",   stk.lmon.min,   1u << 0 },
+        { "lcli",   stk.lcli.min,   1u << 1 },
+        { "solar",  stk.solar.min,  1u << 2 },
+        { "httpd",  stk.httpd.min,  1u << 3 },
+        { "matter", stk.matter.min, 1u << 4 },
+    };
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        if (items[i].hwm > 0 && items[i].hwm < 512 && !(s_warned & items[i].bit)) {
+            s_warned |= items[i].bit;
+            ESP_LOGW(TAG, "low stack free: %s=%u B", items[i].name, (unsigned)items[i].hwm);
+            evlog("sys", "low stack %s=%uB", items[i].name, (unsigned)items[i].hwm);
+        }
+    }
+}
+
 static void monitor_task(void *arg)
 {
     (void)arg;
     esp_task_wdt_add(NULL);
     uint16_t prev_crit = 0;
     uint32_t hb_div = 0;
+    uint32_t stk_div = 0;
     bool was_configured_hint[2] = { false, false };
 
     while (true) {
         esp_task_wdt_reset();
         vTaskDelay(pdMS_TO_TICKS(1000));
+
+        /* Catch up on what the last apply() could not do: a write that failed (a
+         * bus glitch, a failed configuration) or a chip that was silent then and
+         * answers now. Without this that channel stays dark or at a stale level
+         * until the next light command. Judged on the state and the ack flags of
+         * the previous cycle, so a failed write is retried one second later. */
+        if (s_state == SM_ARM_OK && lightbar_out_retry_pending()) {
+            (void)lightbar_out_apply();
+        }
 
         /* Board temperature first so an over-temperature trip is part of THIS
          * cycle's state decision (<= 1 s), not the next one. */
@@ -575,9 +783,33 @@ static void monitor_task(void *arg)
         }
         tps_bus_unlock();
 
+        /* Second feed per cycle. With CONFIG_ESP_TASK_WDT_PANIC a timeout restarts
+         * the chip, and a bus that only answers slowly (every transfer running
+         * into its timeout) must not be mistaken for a task that is stuck. */
+        esp_task_wdt_reset();
+
         uint16_t crit = 0;
         for (int i = 0; i < 2; i++) {
-            if (!ack[i]) continue;
+            if (!ack[i]) {
+                s_bst_unread[i] = 0; /* "in a row" does not reach across a silent chip */
+                continue;
+            }
+            /* 0xFFFF in bst[] means "this read failed" (tps92390_read_faults
+             * pre-fills it), not "every boost fault set". SUPPLY_STATUS answered,
+             * so it is one missed transfer: ignore up to BST_UNREAD_MAX - 1 of
+             * them in a row. A chip that keeps hiding BOOST_STATUS is treated as
+             * faulted, as before. */
+            if (bst[i] == 0xFFFF) {
+                if (s_bst_unread[i] < 255) s_bst_unread[i]++;
+                if (s_bst_unread[i] < BST_UNREAD_MAX) {
+                    ESP_LOGW(TAG, "chip %d BOOST_STATUS unreadable (%u in a row) - sample ignored", i,
+                             (unsigned)s_bst_unread[i]);
+                    bst[i] = 0;
+                    s_last[i][1] = 0;
+                }
+            } else {
+                s_bst_unread[i] = 0;
+            }
             if (bst[i] & BOOST_WARN) {
                 /* BstOVP_L is the low OVP threshold the loop may overshoot on a
                  * brightness step; the chip just pauses switching (Table 7-9). */
@@ -608,15 +840,46 @@ static void monitor_task(void *arg)
              * are set (STATUS|CLEAR written together, 7.5.2.2); a persisting
              * condition simply re-asserts next second and keeps the gate shut. */
             tps_bus_lock();
-            (void)tps92390_clear_faults(tps_bus_chip(i)->d100, TPS_REG_SUPPLY_STATUS, sup[i]);
+            /* While the boot CRCERR latch is active, CRCERR is left alone: it is
+             * the evidence behind BLOCKED_CRCERR, and the driver keeps its
+             * registers across an MCU restart, so the next boot must still find
+             * it set. Without the latch it is cleared like every other bit. */
+            const uint16_t keep = s_boot_crcerr ? TPS_SS_CRCERR : 0;
+            (void)tps92390_clear_faults(tps_bus_chip(i)->d100, TPS_REG_SUPPLY_STATUS,
+                                        (uint16_t)(sup[i] & ~keep));
             (void)tps92390_clear_faults(tps_bus_chip(i)->d100, TPS_REG_BOOST_STATUS, bst[i]);
             led_fault_track(i, led[i], fsm[i]);
             tps_bus_unlock();
             chip_stuck_track(i, ack[i], fsm[i], sup[i]);
         }
 
+        /* Bounded retry after a critical fault (see CRIT_RETRY_MAX). */
+        if (crit && s_state == SM_ARM_OK) {
+            /* a critical fault is closing the gate in this cycle */
+            s_crit_clean_s = 0;
+            if (s_crit_retries >= CRIT_RETRY_MAX) {
+                s_crit_lockout = true;
+                ESP_LOGE(TAG, "critical fault again after %d automatic retries -> outputs stay OFF "
+                              "(reboot or CLI 'clr' to re-arm)", CRIT_RETRY_MAX);
+                evlog("sm", "fault retries used up (%d) - outputs locked OFF", CRIT_RETRY_MAX);
+            } else {
+                s_crit_retry_pending = true;
+            }
+        } else if (!crit && s_state == SM_ARM_OK &&
+                   (lightbar_out_channel_requested(0) || lightbar_out_channel_requested(1))) {
+            /* Lit and fault-free: one more second towards forgetting the old
+             * retries. The seconds add up across on/off sessions; only a new
+             * critical fault (branch above) starts them again. */
+            if (s_crit_retries != 0 && ++s_crit_clean_s >= CRIT_RETRY_CLEAR_S) {
+                ESP_LOGI(TAG, "%d s lit without a critical fault - retry count back to 0", CRIT_RETRY_CLEAR_S);
+                s_crit_retries = 0;
+                s_crit_clean_s = 0;
+            }
+        }
+
         sm_t next;
         if (!ack[0] && !ack[1])      next = SM_NOCHIPS;
+        else if (s_crit_lockout)     next = SM_FAULT_LOCKOUT; /* retries used up -> stays off */
         else if (crit)               next = SM_DISARMED;   /* criticals -> gate closed */
         else if (s_ot_latched)       next = SM_DISARMED;   /* board too hot -> outputs off */
         else if (s_boot_crcerr)      next = SM_BLOCKED_CRCERR;
@@ -629,6 +892,13 @@ static void monitor_task(void *arg)
             evlog("sm", "%s -> %s sup=%04X/%04X bst=%04X/%04X", SM_NAME[s_state], SM_NAME[next], sup[0], sup[1], bst[0], bst[1]);
             s_state = next;
             if (next == SM_ARM_OK) {
+                if (s_crit_retry_pending) {
+                    s_crit_retry_pending = false;
+                    s_crit_retries++;
+                    ESP_LOGW(TAG, "automatic retry %u/%d after a critical fault", (unsigned)s_crit_retries,
+                             CRIT_RETRY_MAX);
+                    evlog("sm", "auto retry %u/%d after critical fault", (unsigned)s_crit_retries, CRIT_RETRY_MAX);
+                }
                 lightbar_out_apply(); /* re-push stored light target once gate reopens */
             } else if (was_arm) {
                 lightbar_out_emergency_off();
@@ -646,6 +916,15 @@ static void monitor_task(void *arg)
             }
             lightbar_out_apply();
         }
+        /* The gate is a software gate (PCB3_3: EN is hardwired, DISPLAY_BRT=0 is
+         * the only "off"). Assert it on every cycle in which the lamp must be
+         * off - gate closed, or outputs inhibited by an OTA / factory reset - and
+         * not only once at the transition: this catches up a chip that was not
+         * answering at that moment and a failed emergency-off write. In the
+         * cycle of the transition it repeats the emergency off on purpose, so a
+         * write that failed is not left for a whole second. The function does
+         * nothing while the lamp is allowed to be on. */
+        lightbar_out_hold_off();
         if (crit && crit != prev_crit) {
             ESP_LOGE(TAG, "CRITICAL faults 0x%04X (warm SUP=0x%04X BST=0x%04X | cold SUP=0x%04X BST=0x%04X)",
                      crit, sup[0], bst[0], sup[1], bst[1]);
@@ -659,6 +938,10 @@ static void monitor_task(void *arg)
             ESP_LOGI(TAG, "heartbeat: state=%s crit_events=%u por=%u ledclr=%u boots=%"PRIu32,
                      SM_NAME[s_state], (unsigned)s_crit_events, (unsigned)s_por_events,
                      (unsigned)s_led_clear_events, s_bcount);
+        }
+        if (++stk_div >= 60) {
+            stk_div = 0;
+            stack_low_check();
         }
         rgb_status_poll(); /* 1 Hz status LED (no-op when disabled) */
     }
@@ -694,7 +977,7 @@ static void persist_light_target_poll(void)
     if (t.on != s_last_seen.on || t.level != s_last_seen.level || t.mireds != s_last_seen.mireds) {
         s_last_seen = t;
         s_dirty_tick = now ? now : 1;
-    } else if (s_dirty_tick != 0 && (now - s_dirty_tick) >= pdMS_TO_TICKS(5000)) {
+    } else if (!s_factory_wipe && s_dirty_tick != 0 && (now - s_dirty_tick) >= pdMS_TO_TICKS(5000)) {
         s_dirty_tick = 0;
         nvs_save();
         evlog("light", "saved to NVS: on=%d level=%u mireds=%u", t.on, t.level, t.mireds);
@@ -708,6 +991,7 @@ static int cmd_st(int argc, char **argv)
     (void)argc; (void)argv;
     printf("state=%s  boot_crcerr=%d  crit_events=%u  boots=%u\n",
            SM_NAME[s_state], s_boot_crcerr, (unsigned)s_crit_events, (unsigned)s_bcount);
+    printf("fault retries=%u/%d  lockout=%d\n", (unsigned)s_crit_retries, CRIT_RETRY_MAX, (int)s_crit_lockout);
     printf("board_temp=%s%.1f C  overtemp=%d (trip %d C / clear %d C%s)\n",
            s_board_temp_valid ? "" : "(no reading) ", s_board_temp, (int)s_ot_latched, ot_trip_c(),
            ot_clear_c(), s_ot_trip_override ? ", OVERRIDDEN" : "");
@@ -715,6 +999,14 @@ static int cmd_st(int argc, char **argv)
         printf("%-9s SUP=0x%04X BOOST=0x%04X LED=0x%04X\n",
                tps_bus_chip(i)->name, s_last[i][0], s_last[i][1], s_last[i][2]);
     }
+    lb_stacks_t stk;
+    safety_sm_stacks(&stk);
+    printf("stack(B free/min/tot): lmon=%u/%u/%u lcli=%u/%u/%u solar=%u/%u/%u httpd=%u/%u/%u matter=%u/%u/%u\n",
+           (unsigned)stk.lmon.free, (unsigned)stk.lmon.min, (unsigned)stk.lmon.total,
+           (unsigned)stk.lcli.free, (unsigned)stk.lcli.min, (unsigned)stk.lcli.total,
+           (unsigned)stk.solar.free, (unsigned)stk.solar.min, (unsigned)stk.solar.total,
+           (unsigned)stk.httpd.free, (unsigned)stk.httpd.min, (unsigned)stk.httpd.total,
+           (unsigned)stk.matter.free, (unsigned)stk.matter.min, (unsigned)stk.matter.total);
     return 0;
 }
 
@@ -754,6 +1046,15 @@ static int cmd_clr(int argc, char **argv)
         }
     }
     tps_bus_unlock();
+    if (s_crit_lockout || s_crit_retries != 0) {
+        /* manual re-arm: the monitor opens the gate again on its next cycle */
+        s_crit_lockout = false;
+        s_crit_retry_pending = false;
+        s_crit_retries = 0;
+        s_crit_clean_s = 0;
+        evlog("cli", "fault retry count and lockout cleared");
+        printf("fault retry count and lockout cleared\n");
+    }
     return 0;
 }
 
@@ -863,8 +1164,11 @@ uint32_t safety_sm_status_bits(void)
         if (!s_ack[i]) continue;
         crit |= (uint16_t)((s_last[i][0] & SUPPLY_CRIT) | (s_last[i][1] & BOOST_CRIT));
     }
-    if (crit != 0) {
+    if (crit != 0 || s_crit_lockout) {
         b |= LB_ST_CRIT_NOW;
+    }
+    if (!s_temp_ok && s_state != SM_BOOT) {
+        b |= LB_ST_NO_TEMP;
     }
     return b;
 }
@@ -878,7 +1182,12 @@ static int cmd_set(int argc, char **argv)
     }
     bool on = atoi(argv[1]) != 0;
     int level = atoi(argv[2]);
-    int mireds = argc > 3 ? atoi(argv[3]) : (int)LB_CT_WARM_MIREDS;
+    /* No colour given = keep the current one, as the web API does. (It used to
+     * fall back to the warmest colour, and with sun-following on nothing put
+     * the colour back until the curve moved again.) */
+    lb_target_t cur;
+    lightbar_out_get(&cur);
+    int mireds = argc > 3 ? atoi(argv[3]) : (int)cur.mireds;
     if (level < 0) level = 0;
     if (level > 254) level = 254;
     /* A colour typed here is a manual choice just like a slider drag or a Matter
@@ -1213,10 +1522,11 @@ static int cmd_ot(int argc, char **argv)
         }
         printf("overtemp trip override = %d C (0 = Kconfig default %d C)\n", s_ot_trip_override,
                CONFIG_LB_OT_TRIP_C);
-        /* Re-evaluate immediately so a lowered threshold acts now, not in 1 s.
-         * (The state machine still applies the result on its next cycle.) */
+        /* The monitor task applies the new threshold with its next sample (within
+         * 1 s). thermal_poll() is not called from this task any more: its
+         * sample counters decide the gate now and are the monitor task's alone.
+         * (Restarting the clear count below is a single byte store, as before.) */
         s_ot_clear_cnt = 0;
-        thermal_poll();
     }
     printf("board=%.2f C valid=%d  latched=%d  trip=%d C  clear=%d C\n", s_board_temp,
            (int)s_board_temp_valid, (int)s_ot_latched, ot_trip_c(), ot_clear_c());
@@ -1294,8 +1604,8 @@ static void print_ip(void)
 
 /* Bench-only Wi-Fi provisioning: join a network without going through the phone
  * commissioning flow, so an OTA can be tested over the LAN. The Matter stack
- * keeps owning the station; this simply fills in the credentials it would have
- * received over BLE. */
+ * keeps owning the station; this simply fills in the credentials it would
+ * otherwise get from the provisioning page (this firmware has no BLE). */
 static int cmd_wifi(int argc, char **argv)
 {
     if (argc < 3) {
@@ -1498,6 +1808,7 @@ esp_err_t safety_sm_factory_reset(void)
     /* Light off first; the drivers keep running on VBUS through the reboot. */
     lightbar_out_inhibit(true);
     lightbar_out_set_level_cap(254);
+    s_factory_wipe = true;
     nvs_handle_t h;
     if (nvs_open("lb", NVS_READWRITE, &h) == ESP_OK) {
         nvs_erase_key(h, "lcap");
@@ -1506,13 +1817,28 @@ esp_err_t safety_sm_factory_reset(void)
         nvs_erase_key(h, "lt_lv");
         nvs_erase_key(h, "lt_mi");
         nvs_erase_key(h, "cur");
+        for (int i = 0; i < 4; i++) {
+            nvs_erase_key(h, k_preset_keys[i]);
+        }
+        nvs_erase_key(h, "cur_pre");
         nvs_commit(h);
         nvs_close(h);
     }
     /* esp_matter::factory_reset(): erases the Matter fabrics / credentials and
      * the CHIP config namespace, restores the Wi-Fi station provision to
      * defaults and restarts the chip. Scheduled on the CHIP task. */
-    return lb_matter_factory_reset();
+    esp_err_t e = lb_matter_factory_reset();
+    if (e != ESP_OK) {
+        /* The job was not queued, so nothing is going to restart the chip: do
+         * not leave the lamp inhibited and the settings unsaveable for ever.
+         * (An OTA that is writing flash right now has set the same inhibit and
+         * releases it itself, so leave it alone then.) */
+        s_factory_wipe = false;
+        if (!lb_ota_busy()) {
+            lightbar_out_inhibit(false);
+        }
+    }
+    return e;
 }
 
 static void console_task(void *arg)
@@ -1576,6 +1902,6 @@ void safety_sm_start(void)
 {
     /* EN/INT GPIO: NOT touched on PCB3_3 (EN hardwired, EN/INT MCU pins not
      * validated against the old netlist). New PCB enables gpio_safety_init(). */
-    xTaskCreate(monitor_task, "lmon", 4096, NULL, 5, NULL);
-    xTaskCreate(console_task, "lcli", 4096, NULL, 4, NULL);
+    xTaskCreate(monitor_task, "lmon", 4096, NULL, 5, &s_mon_task);
+    xTaskCreate(console_task, "lcli", 4096, NULL, 4, &s_cli_task);
 }

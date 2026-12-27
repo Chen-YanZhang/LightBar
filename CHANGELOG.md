@@ -3,6 +3,57 @@
 本文件记录每一版固件的对外可见变更。版本号取自 `firmware/version.txt`，
 设备运行时也可通过 `GET /api/status` 的 `version` 字段读取。
 
+## 0.9.12 — 2026-12-27
+
+**网页预设支持再次点击取消**
+
+- 网页预设卡片支持再次点击取消（`POST /api/preset id=none`，兼容 `off`/`cancel`）：关闭日光跟随并将预设状态置为手动（`255`），保持当前开关/亮度/色温不变且不向 Matter 写入色温（不打断 Apple Home 自适应照明）。
+
+## 0.9.11 — 2026-12-27
+
+**修复 Apple Home 与网页色温双向同步**
+
+- `lb_matter_sync_target()` 合并投递至 CHIP 事件循环，并改走 `ColorControlServer::moveToColorTempCommand()`（`kExecuteIfOff`、`transitionTime = 0`），自触发回调中合并上报 `ColorMode`、`EnhancedColorMode`、`RemainingTime`，解决网页调色温时 Apple Home 详情页光条颜色不实时刷新的问题。
+- Matter 色温回调在非内部同步且非诊断模式下自动清除网页激活预设（`safety_sm_set_active_preset(255)`）。
+- 初始化显式设置 `couple_color_temp_to_level_min_mireds = LB_CT_COLD_MIREDS`（修复默认值 `1 < 200`）；`safety_sm.h` 补充 `extern "C"` 保护。
+- `GET /api/status` 的 `matter` 对象新增 `cm`/`ecm` 诊断字段（`ColorMode`/`EnhancedColorMode`）。
+
+## 0.9.10 — 2026-12-26
+
+**修复色温气泡遮挡并加入滑条过渡动画**
+
+- 调整 `.lum-bar` / `.cct-row` / `.cct-knob` / `.cct-tip` 层级，修复拖动色温滑条时气泡被亮度条遮挡的问题。
+- 点击亮度条或色温滑条不同位置切换时加入 60 fps 临界阻尼弹簧过渡动画，拖拽时保持 1:1 实时跟随。
+
+## 0.9.9 — 2026-12-26
+
+**精简网页概览文案**
+
+- 移除网页概览页多余注释类文字（如自动色温太阳高度角提示等），对齐 v4.2 极简视觉设计。
+
+## 0.9.8 — 2026-12-26
+
+**网页控制台 v4.2 改版、预设亮度记忆与 AMOLED 2.0 设计规格**
+
+- 网页控制台升级为 v4.2（浅色陶瓷 / 深色 OLED、吸顶毛玻璃 5 页签顶栏、跟随式亮度读数与随亮度/色温变化的双层光晕）。
+- 新增 NVS 持久化预设亮度记忆（`mem_sun`/`mem_read`/`mem_focus`/`mem_night`、`cur_pre`）及 `POST /api/preset` 接口；`GET /api/status` 新增 `presets{active,mem[4]}`。
+- 新增二代硬件 3.19" AMOLED 屏（262×928）UI 与功能设计规格 `docs/AMOLED_UI_SPEC.md`（仅设计文档，暂未编写屏幕固件）。
+
+## 0.9.7 — 2026-12-26
+
+**顶栏滚动吸顶与任务栈折叠展示**
+
+- 顶栏在桌面与移动端页面滚动时固定锁定在顶部。
+- 高级页任务栈改为可折叠下拉栏：折叠状态显示余量百分比，展开显示总量、余量与历史最低余量（HWM）。
+
+## 0.9.6 — 2026-12-26
+
+**合并安全与稳定性复查修复、板温缺失告警与 Matter 诊断模式指示**
+
+- 合并固件复查修复：安全门禁在总线锁内二次复核并在关闭期间持续写 `DISPLAY_BRT=0`；任务看门狗超时改为重启；严重故障最多自动重试 5 次后进入 `FAULT_LOCKOUT`；I²C 错误码消歧；跨站 POST `Origin` 校验；Matter/HTTP 启动失败回滚等。
+- 无板温传感器或连续读失败时保持允许输出（过温保护降级），状态灯红色闪烁告警（`LB_ST_NO_TEMP`，不受静默模式屏蔽），并在网页说明中同步含义。
+- 新增 Matter `ModeSelect (0x0050)`（`Normal` / `Diagnostic`）向 HAOS 展示诊断模式状态，并新增任务栈高水位线（HWM）遥测。
+
 ## 0.9.4 — 2026-12-24
 
 **诊断模式优先级修正；补齐文档与源码注释**

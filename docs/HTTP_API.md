@@ -1,6 +1,8 @@
 # HTTP API
 
-所有接口由设备内置 HTTP 服务器（端口 80）提供，**无认证、无 TLS、无 CSRF 防护**，仅供可信局域网使用。
+所有接口由设备内置 HTTP 服务器（端口 80）提供，**无认证、无 TLS**，仅供可信局域网使用。
+所有 `POST` 只做一项来源检查：请求带 `Origin` 头时，它的主机必须和 `Host` 头一致，否则回 `403`
+（挡住别的网页跨站提交）；不带 `Origin` 的请求（curl、脚本、Home Assistant）不受影响。这不是认证。
 请求体均为 `application/x-www-form-urlencoded`（`/update` 除外，它是原始二进制流）。
 响应均为 UTF-8 JSON，除非特别说明。所有 `GET /api/*` 响应带 `Cache-Control: no-store`。
 
@@ -45,7 +47,7 @@
 | 字段 | 含义 |
 |---|---|
 | `version` / `build` | 固件版本（`version.txt`）与编译时间（app descriptor） |
-| `state` | 安全状态机：`BOOT` / `NOCHIPS` / `DISARMED` / `BLOCKED_CRCERR` / `ARM_OK` |
+| `state` | 安全状态机：`BOOT` / `NOCHIPS` / `DISARMED` / `BLOCKED_CRCERR` / `FAULT_LOCKOUT` / `ARM_OK` |
 | `gate` | 安全门禁是否打开（1=允许输出写入）。当前板 EN 硬接，`gate=1` 仅表示软件允许写 BRT |
 | `temp` / `temp_valid` / `overtemp` | SHT40 板温（°C）/ 读数有效 / 过温锁存状态 |
 | `heap` / `uptime` | 内部堆空闲字节 / 运行秒数 |
@@ -76,10 +78,13 @@
 
 `version, build, running, running_addr, next, next_addr, uptime, heap, heap_min, heap_block,
 temp, temp_valid, state, overtemp, crit_events, boots, boot_crcerr, light, current_code, ip,
-rssi, commissioned, nvs, regs, tune, hist`
+rssi, commissioned, nvs, regs, tune, stacks, hist`
 
 - `regs.warm/cold`：`00h..1Eh` 的寄存器十六进制值（见 `tps92390.h` 寄存器表）；
 - `tune`：`slope,dither,ss_range,ss_mod,ss_pseudo,uc1`；
+- `stacks`：各核心任务的栈统计（字节），键为 `lmon/lcli/solar/httpd/matter`，每项含
+  `{"total":<总量>,"free":<当前余量>,"min":<开机以来最低余量>}`（`free`/`min` 为 0 表示尚未捕获句柄）；
+  `monitor_task` 每 60 s 检查一次 `min`，低于 512 B 时记录 `evlog("sys", "low stack ...")`；
 - `hist`：最近最多 8 条启动/故障记录（NVS 飞行记录，24 条环）：
   `{"reason":"POWERON|SOFTWARE|...","flags":3,"warm":"SUP/BOOST/LED","cold":"..."}`；
 - `nvs`：`{"ok":1,"used":452,"free":1564,"total":2016,"ns":9}`（32 B/条，`used+free≈total`）。

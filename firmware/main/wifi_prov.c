@@ -65,6 +65,7 @@ static uint8_t s_mdns_warned;
 static wifi_ap_record_t s_scan[PROV_SCAN_MAX];
 static int s_scan_count;
 static bool s_scan_done;
+static volatile bool s_scan_running; /* a scan task exists: one at a time */
 static volatile uint32_t s_join_gen;
 
 static char s_ip[16];
@@ -541,6 +542,7 @@ static void scan_task(void *arg)
         s_scan_err = e;
         s_scan_count = 0;
         s_scan_done = true;
+        s_scan_running = false;
         vTaskDelete(NULL);
         return;
     }
@@ -572,6 +574,7 @@ static void scan_task(void *arg)
         ESP_LOGE(TAG, "scan timed out");
     }
     s_scan_done = true;
+    s_scan_running = false;
     vTaskDelete(NULL);
 }
 
@@ -584,6 +587,12 @@ int wifi_prov_scan(void)
         s_scan_count = 0;
         return 0;
     }
+    if (s_scan_running) {
+        /* One scan task at a time: every extra request used to start another
+         * 4 KB task. The page simply keeps polling the scan that is running. */
+        return 0;
+    }
+    s_scan_running = true;
     s_scan_done = false;
     s_scan_count = 0;
     s_scan_err = ESP_OK;
@@ -592,6 +601,7 @@ int wifi_prov_scan(void)
     if (xTaskCreate(scan_task, "prov_scan", 4096, NULL, 4, NULL) != pdPASS) {
         s_scan_err = ESP_ERR_NO_MEM;
         s_scan_done = true;
+        s_scan_running = false;
         return 0;
     }
     return 0; /* caller polls wifi_prov_scan_count() */

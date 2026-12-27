@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -50,6 +51,8 @@
 #include "evlog.h"
 #include "qr_svg.h"
 #include "nvs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #ifdef CONFIG_LB_REV_NEW
 #define LB_REPROBE_SUPPORTED 1
 #define LB_REV_NAME "PCB4"
@@ -84,6 +87,13 @@ extern const char _binary_app_js_start[] asm("_binary_app_js_start");
 extern const char _binary_app_js_end[] asm("_binary_app_js_end");
 
 static httpd_handle_t s_server;
+static bool s_reg_failed; /* a route could not be registered: web_ui_start() reports it */
+static TaskHandle_t s_httpd_task;
+
+void *web_ui_task_handle(void)
+{
+    return (void *)s_httpd_task;
+}
 
 /* form helpers (defined further down, used by several handlers) */
 static void url_decode(char *s);
@@ -123,6 +133,9 @@ static esp_err_t h_js(httpd_req_t *req)
 
 static esp_err_t h_status(httpd_req_t *req)
 {
+    if (s_httpd_task == NULL) {
+        s_httpd_task = xTaskGetCurrentTaskHandle();
+    }
     bool v = false;
     float t = safety_sm_board_temp(&v);
     const esp_partition_t *run = esp_ota_get_running_partition();
@@ -171,8 +184,14 @@ static esp_err_t h_status(httpd_req_t *req)
     uint8_t d_level = m_level;
     uint16_t d_mireds = m_mireds;
     lb_matter_get_model(&d_on, &d_level, &d_mireds);
+    uint8_t d_cm = 0xFF, d_ecm = 0xFF;
+    lb_matter_get_color_modes(&d_cm, &d_ecm);
 
-    char buf[1500];
+    uint8_t pmem[4] = { 198, 216, 254, 46 };
+    uint8_t pact = 255;
+    safety_sm_get_presets(pmem, &pact);
+
+    char buf[1640];
     int n = snprintf(buf, sizeof(buf),
                      "{\"version\":\"%s\",\"build\":\"%s\",\"state\":\"%s\","
                      "\"temp\":%.2f,\"temp_valid\":%d,\"heap\":%u,\"uptime\":%.0f,"
@@ -181,11 +200,12 @@ static esp_err_t h_status(httpd_req_t *req)
                      "\"next\":\"%s\",\"next_addr\":\"0x%06" PRIx32 "\","
                      "\"light\":{\"on\":%d,\"level\":%u,\"mireds\":%u},"
                      "\"auto\":{\"on\":%d,\"mireds\":%u,\"elev\":%.1f},"
+                     "\"presets\":{\"active\":%u,\"mem\":[%u,%u,%u,%u]},"
                      "\"fsm\":[%u,%u],\"driver\":\"%s\",\"level_cap\":%u,"
                      "\"current_code\":%u,\"chips_ack\":%d,\"ip\":\"%s\","
                      "\"ap_active\":%d,\"commissioned\":%d,\"led_brightness\":%u,\"led_quiet\":%d,"
                      "\"hostname\":\"%s\",\"url\":\"http://%s.local/\",\"host\":\"%s\","
-                     "\"matter\":{\"on\":%d,\"level\":%u,\"mireds\":%u,\"db_on\":%d,\"db_level\":%u,\"db_mireds\":%u},"
+                     "\"matter\":{\"on\":%d,\"level\":%u,\"mireds\":%u,\"db_on\":%d,\"db_level\":%u,\"db_mireds\":%u,\"cm\":%u,\"ecm\":%u},"
                      "\"strings\":{\"n\":%d,\"warm\":{\"fault\":%u,\"kind\":%u},\"cold\":{\"fault\":%u,\"kind\":%u}},"
                      "\"reprobe\":%d,"
                      "\"rev\":\"%s\",\"hw\":{\"warm\":{\"mode\":%u,\"strings\":%u,\"boost_khz\":%u,\"pwm_hz\":%u,\"invstring\":%d},"
@@ -200,6 +220,7 @@ static esp_err_t h_status(httpd_req_t *req)
                      (int)light.on, (unsigned)light.level, (unsigned)light.mireds,
                      (int)solar_policy_auto(), (unsigned)solar_policy_last_mireds(),
                      (double)solar_policy_last_elevation(),
+                     (unsigned)pact, (unsigned)pmem[0], (unsigned)pmem[1], (unsigned)pmem[2], (unsigned)pmem[3],
                      (unsigned)(safety_sm_fsm(0) & 0x1F), (unsigned)(safety_sm_fsm(1) & 0x1F),
                      (((safety_sm_fsm(0) & 0x1F) == 0x13) || ((safety_sm_fsm(1) & 0x1F) == 0x13)) ? "latched"
                          : ((safety_sm_chip_stuck(0) || safety_sm_chip_stuck(1)) ? "stuck"
@@ -212,6 +233,7 @@ static esp_err_t h_status(httpd_req_t *req)
                      wifi_prov_hostname(), wifi_prov_hostname(), host,
                      (int)m_on, (unsigned)m_level, (unsigned)m_mireds,
                      (int)d_on, (unsigned)d_level, (unsigned)d_mireds,
+                     (unsigned)d_cm, (unsigned)d_ecm,
                      CONFIG_LB_STRINGS_PER_CHIP, (unsigned)sf_w, (unsigned)sk_w, (unsigned)sf_c, (unsigned)sk_c,
                      (int)LB_REPROBE_SUPPORTED, LB_REV_NAME,
                      hw[0].mode_sel, hw_strings(hw[0].string_cfg), BOOST_KHZ[hw[0].boost_freq_sel], PWM_HZ[hw[0].pwm_freq_sel], hw_inv[0],
@@ -235,6 +257,9 @@ static esp_err_t h_status(httpd_req_t *req)
  * over a tunnel. Read-only, so the same GET works for a human and for a script. */
 static esp_err_t h_diag(httpd_req_t *req)
 {
+    if (s_httpd_task == NULL) {
+        s_httpd_task = xTaskGetCurrentTaskHandle();
+    }
     const esp_partition_t *run = esp_ota_get_running_partition();
     const esp_partition_t *next = esp_ota_get_next_update_partition(NULL);
     const esp_app_desc_t *d = esp_app_get_description();
@@ -261,14 +286,21 @@ static esp_err_t h_diag(httpd_req_t *req)
     uint16_t val[2][sizeof(regs) / sizeof(regs[0])];
     tps_bus_lock();
     for (int c = 0; c < 2; c++) {
+        /* A chip that did not answer the monitor's last poll is not read: each
+         * register would cost a 100 ms timeout with the bus lock held (2.2 s for
+         * both chips), and the safety monitor waits for that lock. Its values
+         * stay 0xFFFF, which is what a failed read left here before. */
+        bool answers = tps_bus_chip(c)->ack;
         for (unsigned k = 0; k < sizeof(regs) / sizeof(regs[0]); k++) {
             val[c][k] = 0xFFFF;
-            (void)tps92390_read(tps_bus_chip(c)->d100, regs[k], &val[c][k]);
+            if (answers) {
+                (void)tps92390_read(tps_bus_chip(c)->d100, regs[k], &val[c][k]);
+            }
         }
     }
     tps_bus_unlock();
 
-    size_t cap = 3000;
+    size_t cap = 3500;
     char *buf = malloc(cap);
     if (buf == NULL) {
         httpd_resp_set_status(req, "500 Internal Server Error");
@@ -321,6 +353,19 @@ static esp_err_t h_diag(httpd_req_t *req)
     lightbar_out_get_tuning(&tn);
     JAPPEND("},\"tune\":{\"slope\":%d,\"dither\":%d,\"ss_range\":%d,\"ss_mod\":%d,\"ss_pseudo\":%d,\"uc1\":\"0x%04X\"}",
             tn.slope, tn.dither, tn.ss_range, tn.ss_mod, tn.ss_pseudo, (unsigned)lightbar_out_expected_uc1());
+    lb_stacks_t stk;
+    safety_sm_stacks(&stk);
+    JAPPEND(",\"stacks\":{"
+            "\"lmon\":{\"total\":%u,\"free\":%u,\"min\":%u},"
+            "\"lcli\":{\"total\":%u,\"free\":%u,\"min\":%u},"
+            "\"solar\":{\"total\":%u,\"free\":%u,\"min\":%u},"
+            "\"httpd\":{\"total\":%u,\"free\":%u,\"min\":%u},"
+            "\"matter\":{\"total\":%u,\"free\":%u,\"min\":%u}}",
+            (unsigned)stk.lmon.total, (unsigned)stk.lmon.free, (unsigned)stk.lmon.min,
+            (unsigned)stk.lcli.total, (unsigned)stk.lcli.free, (unsigned)stk.lcli.min,
+            (unsigned)stk.solar.total, (unsigned)stk.solar.free, (unsigned)stk.solar.min,
+            (unsigned)stk.httpd.total, (unsigned)stk.httpd.free, (unsigned)stk.httpd.min,
+            (unsigned)stk.matter.total, (unsigned)stk.matter.free, (unsigned)stk.matter.min);
     JAPPEND(",\"hist\":[");
     for (int k = 0; k < dg.hist_n && w < (int)cap - 220; k++) {
         JAPPEND("%s{\"reason\":\"%s\",\"flags\":%u,\"warm\":\"0x%04X/0x%04X/0x%04X\","
@@ -369,11 +414,32 @@ static esp_err_t h_light(httpd_req_t *req)
     /* "on" absent = leave the switch alone (a slider move must not turn the lamp
      * off just because the page did not send on=1). */
     int on = cur.on ? 1 : 0;
-    if (form_get(body, "on", v, sizeof(v))) {
+    bool on_given = form_get(body, "on", v, sizeof(v));
+    if (on_given) {
         on = (atoi(v) != 0) ? 1 : 0;
     }
+    /* Diagnostic drive has priority over normal light commands (the page
+     * already says so). Ignore them instead of silently leaving the bench
+     * mode - only an explicit OFF (on=0 really present in the request) may
+     * still exit it, matching the Matter side. Checked before the colour is
+     * parsed, so an ignored command does not switch sun-following off. */
+    {
+        lb_diag_drive_t dd;
+        lightbar_out_get_diag(&dd);
+        if (dd.on && !(on_given && on == 0)) {
+            evlog("web", "light cmd ignored - diagnostic mode active");
+            char ibuf[200];
+            int in = snprintf(ibuf, sizeof(ibuf),
+                              "{\"applied\":0,\"reason\":\"diagnostic mode active\",\"on\":%d,\"level\":%d,"
+                              "\"mireds\":%d,\"auto\":%d}",
+                              (int)cur.on, (int)cur.level, (int)cur.mireds, (int)solar_policy_auto());
+            httpd_resp_set_type(req, "application/json");
+            return httpd_resp_send(req, ibuf, in);
+        }
+    }
     int level = cur.level;
-    if (form_get(body, "level", v, sizeof(v))) {
+    bool level_given = form_get(body, "level", v, sizeof(v));
+    if (level_given) {
         level = atoi(v);
         if (level < 1) level = 1;
         if (level > 254) level = 254;
@@ -386,29 +452,23 @@ static esp_err_t h_light(httpd_req_t *req)
         mireds = atoi(v);
         if (mireds < LB_CT_COLD_MIREDS) mireds = LB_CT_COLD_MIREDS;
         if (mireds > LB_CT_WARM_MIREDS) mireds = LB_CT_WARM_MIREDS;
-        /* manual colour wins: leave sun-following */
+        /* manual colour wins: leave sun-following and preset highlight */
         solar_policy_note_manual_ct();
+        safety_sm_set_active_preset(255);
     }
-    /* Diagnostic drive has priority over normal light commands (the page
-     * already says so). Ignore them instead of silently leaving the bench
-     * mode - only an explicit OFF may still exit it, matching the Matter side. */
-    {
-        lb_diag_drive_t dd;
-        lightbar_out_get_diag(&dd);
-        if (dd.on && on != 0) {
-            evlog("web", "light cmd ignored - diagnostic mode active");
-            char ibuf[200];
-            int in = snprintf(ibuf, sizeof(ibuf),
-                              "{\"applied\":0,\"reason\":\"diagnostic mode active\",\"on\":%d,\"level\":%d,"
-                              "\"mireds\":%d,\"auto\":%d}",
-                              (int)cur.on, (int)cur.level, (int)cur.mireds, (int)solar_policy_auto());
-            httpd_resp_set_type(req, "application/json");
-            return httpd_resp_send(req, ibuf, in);
+    lightbar_out_set_fields(on_given ? on : -1, level_given ? level : -1, ct_given ? mireds : -1);
+    if (level_given && !ct_given) {
+        uint8_t pact = 255;
+        safety_sm_get_presets(NULL, &pact);
+        if (pact < 4) {
+            safety_sm_set_preset_mem(pact, (uint8_t)level, false);
         }
     }
-    evlog("web", "light on=%d lvl=%d mi=%d%s", on, level, mireds, ct_given ? "" : " (ct kept)");
-    lightbar_out_set(on != 0, (uint8_t)level, (uint16_t)mireds);
-    {   /* an explicit light command ends diagnostic drive, same rule as for Matter */
+    lb_target_t after = { 0 };
+    lightbar_out_get(&after);
+    evlog("web", "light on=%d lvl=%d mi=%d%s", (int)after.on, (int)after.level, (int)after.mireds,
+          ct_given ? "" : " (ct kept)");
+    {   /* an explicit light command ends diagnostic drive (only on=0 reaches here) */
         lb_diag_drive_t dd;
         lightbar_out_get_diag(&dd);
         if (dd.on) {
@@ -425,7 +485,7 @@ static esp_err_t h_light(httpd_req_t *req)
                      "{\"applied\":%d,\"reason\":\"%s\",\"on\":%d,\"level\":%d,\"mireds\":%d,"
                      "\"auto\":%d}",
                      (int)open, open ? "" : (safety_sm_overtemp() ? "overtemperature" : "safety gate closed"),
-                     on, level, mireds, (int)solar_policy_auto());
+                     (int)after.on, (int)after.level, (int)after.mireds, (int)solar_policy_auto());
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, n);
 }
@@ -451,6 +511,15 @@ static esp_err_t h_auto(httpd_req_t *req)
     char v[12] = {0};
     bool wanted = form_get(body, "on", v, sizeof(v)) ? (atoi(v) != 0) : !solar_policy_auto();
     solar_policy_set_auto(wanted);
+    if (wanted) {
+        safety_sm_set_active_preset(0);
+    } else {
+        uint8_t pact = 255;
+        safety_sm_get_presets(NULL, &pact);
+        if (pact == 0) {
+            safety_sm_set_active_preset(255);
+        }
+    }
 
     lb_target_t t = { 0 };
     lightbar_out_get(&t);
@@ -587,8 +656,14 @@ static esp_err_t h_scan(httpd_req_t *req)
     }
     int n = wifi_prov_scan_count();
     bool scanning = wifi_prov_scanning();
-    /* The list is small but SSIDs can contain quotes/backslashes; escape them. */
-    size_t cap = 512 + (size_t)n * 96;
+    /* The list is small but SSIDs can contain quotes/backslashes; escape them.
+     * Worst case per network: 9 + 64 (32 escaped characters) + 25 + 1 comma =
+     * 99 bytes. Reserve 104: with less, the appends below could step past the
+     * end of the buffer as soon as PROV_SCAN_MAX grows. The two loop guards
+     * (cap - 104 before an entry, cap - 32 before a character) never trigger
+     * with this size; they are set so that, if they ever did, the entry tail
+     * and the closing "]}" would still fit. */
+    size_t cap = 512 + (size_t)n * 104;
     char *buf = malloc(cap);
     if (buf == NULL) {
         httpd_resp_set_status(req, "500 Internal Server Error");
@@ -596,13 +671,13 @@ static esp_err_t h_scan(httpd_req_t *req)
     }
     int w = snprintf(buf, cap, "{\"scanning\":%d,\"error\":\"%s\",\"nets\":[", (int)scanning,
                      esp_err_to_name(wifi_prov_scan_error()));
-    for (int i = 0; i < n && w < (int)cap - 96; i++) {
+    for (int i = 0; i < n && w < (int)cap - 104; i++) {
         const char *ssid = wifi_prov_scan_ssid(i);
         if (w > 0 && buf[w - 1] == '}') {
             buf[w++] = ',';
         }
         w += snprintf(buf + w, cap - w, "{\"ssid\":\"");
-        for (const char *c = ssid; *c && w < (int)cap - 24; c++) {
+        for (const char *c = ssid; *c && w < (int)cap - 32; c++) {
             if (*c == '"' || *c == '\\') {
                 buf[w++] = '\\';
             }
@@ -710,19 +785,26 @@ static esp_err_t h_qr(httpd_req_t *req)
         if (qr_matrix_build(qr, mods, 32, &size) != 0) {
             return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "qr build failed");
         }
-        char *buf = malloc(32 * 34 + 64);
+        /* Sized for the largest code qr_matrix_build() produces: 30 fixed header
+         * characters + a payload of up to 42 + 2 size digits, then 29 rows of 29
+         * modules in quotes with 28 commas between them (927), tail 2 = 1003
+         * characters, 1004 bytes with the terminator. The appends get the real
+         * remaining size, so a long payload is no longer cut at 64 bytes with a
+         * gap left behind. */
+        const size_t cap = 32 * 34 + 64;
+        char *buf = malloc(cap);
         if (buf == NULL) {
             return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "oom");
         }
-        int n = snprintf(buf, 64, "{\"payload\":\"%s\",\"size\":%d,\"rows\":[", qr, size);
+        int n = snprintf(buf, cap, "{\"payload\":\"%s\",\"size\":%d,\"rows\":[", qr, size);
         for (int r = 0; r < size; r++) {
-            n += snprintf(buf + n, 40, "%s\"", (r == 0) ? "" : ",");
+            n += snprintf(buf + n, cap - (size_t)n, "%s\"", (r == 0) ? "" : ",");
             for (int c = 0; c < size; c++) {
                 buf[n++] = (char)('0' + mods[r * size + c]);
             }
             buf[n++] = '"';
         }
-        n += snprintf(buf + n, 8, "]}");
+        n += snprintf(buf + n, cap - (size_t)n, "]}");
         httpd_resp_set_type(req, "application/json");
         esp_err_t e = httpd_resp_send(req, buf, n);
         free(buf);
@@ -776,6 +858,9 @@ static esp_err_t h_pairing_get(httpd_req_t *req)
 /* POST /api/pairing action=open[&secs=600] | action=close */
 static esp_err_t h_pairing_post(httpd_req_t *req)
 {
+    if (s_httpd_task == NULL) {
+        s_httpd_task = xTaskGetCurrentTaskHandle();
+    }
     char body[96] = {0};
     (void)read_small_body(req, body, sizeof(body));
 
@@ -815,14 +900,56 @@ static esp_err_t h_pairing_post(httpd_req_t *req)
     return httpd_resp_send(req, buf, n);
 }
 
+/* Cross-site request guard for every route that changes something (all POSTs).
+ * A browser attaches an Origin header to a cross-origin POST, and a page that
+ * was loaded from this device carries the device's own host there. An Origin
+ * whose host differs from the Host header of the same request therefore comes
+ * from some other web page and is refused. Requests without an Origin header
+ * (curl, scripts, Home Assistant) pass unchanged. This is NOT authentication -
+ * the console still has none - it only stops a web page the user happens to
+ * have open from driving the lamp or uploading firmware behind their back.
+ * noinline: the two buffers must not end up in h_guard()'s stack frame, which
+ * the real handler then runs on top of. */
+static __attribute__((noinline)) bool same_origin(httpd_req_t *req)
+{
+    char origin[96], host[72];
+    size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
+    if (olen == 0) {
+        return true; /* not sent from a browser page */
+    }
+    if (olen >= sizeof(origin) ||
+        httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK ||
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
+        return false;
+    }
+    const char *o = strstr(origin, "://");
+    return o != NULL && strcasecmp(o + 3, host) == 0;
+}
+
+static esp_err_t h_guard(httpd_req_t *req)
+{
+    if (!same_origin(req)) {
+        ESP_LOGW(TAG, "cross-site POST %s refused", req->uri);
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_sendstr(req, "cross-site request refused");
+    }
+    return ((esp_err_t (*)(httpd_req_t *))req->user_ctx)(req);
+}
+
 /* Registering more handlers than max_uri_handlers fails *silently* (the request
  * just 404s later), which is exactly how /api/prov, /api/light and /api/diag
  * disappeared once. Always check the return value. */
 static void reg(httpd_handle_t srv, httpd_uri_t *u)
 {
+    if (u->method == HTTP_POST) {
+        /* every POST route runs behind the cross-site guard */
+        u->user_ctx = (void *)u->handler;
+        u->handler = h_guard;
+    }
     esp_err_t e = httpd_register_uri_handler(srv, u);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "register %s failed: %s", u->uri, esp_err_to_name(e));
+        s_reg_failed = true;
     }
 }
 
@@ -852,10 +979,8 @@ static esp_err_t h_cap(httpd_req_t *req)
         lightbar_out_set_level_cap((uint8_t)lvl);
         safety_sm_save_settings(); /* the cap survives a reboot only if written now */
         ESP_LOGW(TAG, "brightness cap set to %d by web request (persisted)", lvl);
-        /* apply immediately so the change is visible (set() applies internally) */
-        lb_target_t t;
-        lightbar_out_get(&t);
-        lightbar_out_set(t.on, t.level, t.mireds);
+        /* apply immediately so the change is visible; the target itself is unchanged */
+        (void)lightbar_out_apply();
     }
     char buf[96];
     int n = snprintf(buf, sizeof(buf), "{\"level_cap\":%u}", (unsigned)lightbar_out_level_cap());
@@ -916,12 +1041,19 @@ static esp_err_t h_tune(httpd_req_t *req)
     return httpd_resp_send(req, buf, n);
 }
 
-/* Factory reset. Requires confirm=yes in the body. Answers first, then queues
- * the reset so the browser gets its response before the chip restarts. */
-static void factory_reset_timer_cb(void *arg)
+/* Factory reset. Requires confirm=yes in the body. The reset runs 800 ms later
+ * from its own short-lived task, so the browser gets its response before the
+ * chip restarts. (It used to run in the esp_timer task, which then sat in I2C
+ * and NVS calls and held up every other timer meanwhile.) */
+static volatile bool s_fr_running;
+
+static void factory_reset_task(void *arg)
 {
     (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(800));
     (void)safety_sm_factory_reset();
+    s_fr_running = false;
+    vTaskDelete(NULL);
 }
 
 static esp_err_t h_factory_reset(httpd_req_t *req)
@@ -935,17 +1067,17 @@ static esp_err_t h_factory_reset(httpd_req_t *req)
     }
     ESP_LOGW(TAG, "FACTORY RESET requested from the web page");
     evlog("web", "FACTORY RESET requested");
+    if (!s_fr_running) {
+        s_fr_running = true;
+        /* 4096: the console task runs the same function on a stack of that size */
+        if (xTaskCreate(factory_reset_task, "factory", 4096, NULL, 4, NULL) != pdPASS) {
+            s_fr_running = false;
+            httpd_resp_set_status(req, "500 Internal Server Error");
+            return httpd_resp_sendstr(req, "no memory");
+        }
+    }
     httpd_resp_set_type(req, "application/json");
-    esp_err_t r = httpd_resp_sendstr(req, "{\"ok\":1,\"msg\":\"resetting\"}");
-    static esp_timer_handle_t s_fr_timer;
-    if (s_fr_timer == NULL) {
-        const esp_timer_create_args_t a = { .callback = factory_reset_timer_cb, .name = "factory" };
-        esp_timer_create(&a, &s_fr_timer);
-    }
-    if (s_fr_timer != NULL) {
-        esp_timer_start_once(s_fr_timer, 800 * 1000);
-    }
-    return r;
+    return httpd_resp_sendstr(req, "{\"ok\":1,\"msg\":\"resetting\"}");
 }
 
 /* Status LED settings, persisted: POST brightness=0-255 and/or quiet=0|1
@@ -1021,6 +1153,96 @@ static esp_err_t h_reprobe(httpd_req_t *req)
     return httpd_resp_send(req, buf, n);
 }
 
+/* POST /api/preset id=sun|read|focus|night (or 0..3) : activate a preset and
+ * restore its NVS-persisted brightness memory. Diagnostic mode has priority. */
+static esp_err_t h_preset(httpd_req_t *req)
+{
+    static const char *const k_names[4] = { "sun", "read", "focus", "night" };
+    static const uint16_t k_mireds[4] = { 0, 250, 200, 370 }; /* sun=auto, 4000K, 5000K, 2700K */
+    char body[64] = {0};
+    (void)read_small_body(req, body, sizeof(body));
+    char v[16] = {0};
+    if (!form_get(body, "id", v, sizeof(v))) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "missing id");
+    }
+    bool clear = (strcmp(v, "none") == 0 || strcmp(v, "off") == 0 || strcmp(v, "cancel") == 0);
+    int idx = -1;
+    if (!clear) {
+        if (strcmp(v, "sun") == 0 || strcmp(v, "0") == 0) idx = 0;
+        else if (strcmp(v, "read") == 0 || strcmp(v, "1") == 0) idx = 1;
+        else if (strcmp(v, "focus") == 0 || strcmp(v, "2") == 0) idx = 2;
+        else if (strcmp(v, "night") == 0 || strcmp(v, "3") == 0) idx = 3;
+        if (idx < 0) {
+            httpd_resp_set_status(req, "400 Bad Request");
+            return httpd_resp_sendstr(req, "bad preset id");
+        }
+    }
+
+    uint8_t pmem[4] = { 198, 216, 254, 46 };
+    uint8_t pact = 255;
+    safety_sm_get_presets(pmem, &pact);
+
+    lb_diag_drive_t dd;
+    lightbar_out_get_diag(&dd);
+    if (dd.on) {
+        lb_target_t cur = { 0 };
+        lightbar_out_get(&cur);
+        evlog("web", "preset %s ignored - diagnostic mode active", clear ? "none" : k_names[idx]);
+        char ibuf[220];
+        int in = snprintf(ibuf, sizeof(ibuf),
+                          "{\"applied\":0,\"reason\":\"diagnostic mode active\",\"active\":%u,"
+                          "\"on\":%d,\"level\":%u,\"mireds\":%u,\"auto\":%d,\"mem\":[%u,%u,%u,%u]}",
+                          (unsigned)pact, (int)cur.on, (unsigned)cur.level, (unsigned)cur.mireds,
+                          (int)solar_policy_auto(), (unsigned)pmem[0], (unsigned)pmem[1],
+                          (unsigned)pmem[2], (unsigned)pmem[3]);
+        httpd_resp_set_type(req, "application/json");
+        return httpd_resp_send(req, ibuf, in);
+    }
+
+    lb_target_t after = { 0 };
+    int out_active;
+    if (clear) {
+        /* Clear active preset and solar auto-CCT without touching outputs or
+         * sending a Matter CT write (so Apple Home Adaptive Lighting stays intact). */
+        solar_policy_set_auto(false);
+        safety_sm_set_active_preset(255);
+        lightbar_out_get(&after);
+        out_active = 255;
+        evlog("web", "preset cleared (manual)");
+    } else {
+        uint8_t cap = lightbar_out_level_cap();
+        uint8_t apply_lvl = pmem[idx];
+        if (cap >= 1 && apply_lvl > cap) {
+            apply_lvl = cap;
+        }
+        safety_sm_set_active_preset((uint8_t)idx);
+        if (idx == 0) {
+            lightbar_out_set_fields(1, (int)apply_lvl, -1);
+            solar_policy_set_auto(true);
+        } else {
+            solar_policy_set_auto(false);
+            lightbar_out_set_fields(1, (int)apply_lvl, (int)k_mireds[idx]);
+        }
+        (void)lb_matter_sync_target();
+        lightbar_out_get(&after);
+        out_active = idx;
+        evlog("web", "preset %s lvl=%u mi=%u", k_names[idx], (unsigned)after.level, (unsigned)after.mireds);
+    }
+
+    bool open = safety_sm_gate_open();
+    char buf[240];
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"applied\":%d,\"reason\":\"%s\",\"active\":%d,\"on\":%d,\"level\":%u,"
+                     "\"mireds\":%u,\"auto\":%d,\"mem\":[%u,%u,%u,%u]}",
+                     (int)open, open ? "" : (safety_sm_overtemp() ? "overtemperature" : "safety gate closed"),
+                     out_active, (int)after.on, (unsigned)after.level, (unsigned)after.mireds,
+                     (int)solar_policy_auto(), (unsigned)pmem[0], (unsigned)pmem[1],
+                     (unsigned)pmem[2], (unsigned)pmem[3]);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, buf, n);
+}
+
 /* POST /api/diagdrive on=0|1 warm=0-100 cold=0-100 : independent per-channel
  * drive for thermal/efficiency tests. Any field may be omitted. */
 static esp_err_t h_diagdrive(httpd_req_t *req)
@@ -1089,7 +1311,7 @@ esp_err_t web_ui_start(void)
      * queued for over a second. 6 is enough for a phone + a laptop tab and
      * leaves sockets for Matter/mDNS/DHCP. */
     cfg.max_open_sockets = 6;
-    cfg.max_uri_handlers = 24; /* 20 registered below + headroom; reg() logs if exceeded */
+    cfg.max_uri_handlers = 26; /* 23 registered below + headroom; reg() logs if exceeded */
     esp_err_t e = httpd_start(&s_server, &cfg);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start: %s", esp_err_to_name(e));
@@ -1117,6 +1339,7 @@ esp_err_t web_ui_start(void)
     httpd_uri_t u_qr = { .uri = "/api/qr", .method = HTTP_GET, .handler = h_qr };
     httpd_uri_t u_pair = { .uri = "/api/pairing", .method = HTTP_GET, .handler = h_pairing_get };
     httpd_uri_t u_pairp = { .uri = "/api/pairing", .method = HTTP_POST, .handler = h_pairing_post };
+    httpd_uri_t u_preset = { .uri = "/api/preset", .method = HTTP_POST, .handler = h_preset };
     reg(s_server, &u_index);
     reg(s_server, &u_css);
     reg(s_server, &u_js);
@@ -1139,7 +1362,10 @@ esp_err_t web_ui_start(void)
     reg(s_server, &u_qr);
     reg(s_server, &u_pair);
     reg(s_server, &u_pairp);
-    ESP_LOGI(TAG, "web UI on port %d: console at / , apis /api/{status,diag,log,light,auto,cap,cur,tune,led,scan,prov,factory_reset} (no auth: LAN only)",
+    reg(s_server, &u_preset);
+    ESP_LOGI(TAG, "web UI on port %d: console at / , apis /api/{status,diag,log,light,auto,preset,cap,cur,tune,led,scan,prov,factory_reset} (no auth: LAN only)",
              cfg.server_port);
-    return ESP_OK;
+    /* A missing route (think of /update) makes an image as hard to replace as a
+     * server that did not start at all, so it is reported the same way. */
+    return s_reg_failed ? ESP_FAIL : ESP_OK;
 }

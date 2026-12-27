@@ -4,8 +4,8 @@
 //   * I2C: SDA=GPIO22, SCL=GPIO21 (TPS92390 U12 0x3A warm, U4 0x3B cold, SHT40 0x44).
 //   * WS2812 status LED: GPIO15 (one LED, 3.3 V).
 //   * BOOT button: GPIO9 (download mode; no firmware gesture implemented).
-//   * TPS92390 EN/PWM are HARDWIRED to VDD33; INT is not wired; CH224K PG is not
-//     wired; UVLO pin 18 is floating; OUT4 is floating (3 strings used).
+//   * TPS92390 EN is HARDWIRED to VDD33 and PWM is tied to GND; INT is not wired;
+//     CH224K PG is not wired; UVLO pin 18 is floating; OUT4 is floating (3 strings used).
 //     Consequences and firmware workarounds: docs/HARDWARE_COMPAT.md.
 //
 // The EN_*/INT_*/PD_PG/VBUS_ADC macros below are for a NEXT hardware revision and
@@ -47,12 +47,12 @@
 
 // --- User interface ---
 #define LB_BTN_GPIO         GPIO_NUM_9    // BOOT button + arm/disarm gesture
-#define LB_WS2812_GPIO      GPIO_NUM_15   // via 51R, 5V-fed LED (new PCB)
+#define LB_WS2812_GPIO      GPIO_NUM_15   // PCB3_3: LED fed from 3.3 V. The "via 51R, 5V-fed" note is for the new PCB.
 
 // --- Current limits (hardware ISET=19.502k -> ~160.08 mA FS) ---
 // I_LED = 2580 * 1.21V / R_ISET * code/4095   (DS eq.15)
-//   code 0xD00 (3328) = 130.1 mA   <- conservative default
-//   code 0xF00 (3840) = 150.1 mA   <- design point (150 mA/string)
+//   code 0xD00 (3328) = 130.1 mA   <- earlier bench value
+//   code 0xF00 (3840) = 150.1 mA   <- design point (150 mA/string), the default
 //   code 0xFFF (4095) = 160.1 mA   <- absolute full scale
 // SINGLE source of truth: lightbar_out.h derives its 8-bit "level" constants
 // (LB_LED_CURRENT_LEVEL/MAX = code >> 4) from these two values.

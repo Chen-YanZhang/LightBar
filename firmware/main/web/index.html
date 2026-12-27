@@ -1,166 +1,323 @@
 <!doctype html>
-<!-- LightBar web console (single page, five tabs: overview / update / wifi / help / advanced).
-     Static element ids are referenced by web/app.js and must stay in sync; the three files
-     are embedded into the firmware by web_ui.c (EMBED_TXTFILES). No build step, no external
-     assets/network dependencies. The inline theme script runs before CSS to avoid a flash of
-     the wrong theme. See docs/ARCHITECTURE.md 8 and docs/HTTP_API.md. -->
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>LightBar · 设备管理</title><script>(function(){try{var s=localStorage.getItem('lb-theme')||'auto';var t=s==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):s;var r=document.documentElement;r.setAttribute('data-theme',t);var m=document.querySelector('meta[name=color-scheme]');if(m)m.setAttribute('content',t);}catch(e){}})();</script><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<!-- LightBar web console v4.2 (single page, five tabs: overview / update / wifi / help / advanced).
+     Embedded into firmware via EMBED_TXTFILES in main/CMakeLists.txt (no external assets/CDNs).
+     Theme is Porcelain Light / OLED Dark (#000) via html[data-theme="light|dark"]. -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>LightBar · 设备管理</title>
+<script>(function(){try{var s=localStorage.getItem('lb-theme')||'auto';var t=s==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):s;var r=document.documentElement;r.setAttribute('data-theme',t);var m=document.querySelector('meta[name=color-scheme]');if(m)m.setAttribute('content',t);}catch(e){}})();</script>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
 <body>
+<header class="topbar" id="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="#overview" id="brand-link"><i class="brand-dot" aria-hidden="true"></i><strong>LightBar</strong></a>
+    <nav class="tabs" role="tablist" aria-label="导航">
+      <button class="tab active" data-tab="overview" role="tab" type="button">概览</button>
+      <button class="tab" data-tab="update" role="tab" type="button">更新</button>
+      <button class="tab" data-tab="wifi" role="tab" type="button">配网</button>
+      <button class="tab" data-tab="help" role="tab" type="button">说明</button>
+      <button class="tab" data-tab="advanced" role="tab" type="button">高级</button>
+    </nav>
+    <div class="head-right">
+      <span class="host-badge" id="net-badge"><i class="h-dot" id="h-dot"></i><span id="host-txt">连接中</span></span>
+      <button id="theme-tog" class="icon-btn" type="button" aria-label="切换浅色/深色主题">
+        <svg class="i-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="i-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2m0 14.6v2.2M4.6 4.6l1.6 1.6m11.6 11.6 1.6 1.6M2.5 12h2.2m14.6 0h2.2M4.6 19.4l1.6-1.6m11.6-11.6 1.6-1.6"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
 <main>
-<header><div class="brand"><span class="mark" aria-hidden="true">L</span><div><strong>LightBar</strong><span>设备管理</span></div></div><div class="head-right"><button id="theme-tog" class="icon-btn" type="button" aria-label="切换白天/黑夜显示模式"><svg class="i-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><svg class="i-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2m0 14.6v2.2M4.6 4.6l1.6 1.6m11.6 11.6 1.6 1.6M2.5 12h2.2m14.6 0h2.2M4.6 19.4l1.6-1.6m11.6-11.6 1.6-1.6"/></svg></button><span class="secure" id="net-badge">正在连接</span></div></header>
+  <!-- ============ 概览 ============ -->
+  <section class="tab-page" id="page-overview">
+    <p class="warn-box" id="boot-warn" hidden></p>
+    <p class="warn-box" id="driver-warn" hidden></p>
+    <div class="warn-box warn-flex" id="string-warn" hidden>
+      <span id="string-warn-text"></span>
+      <button id="reprobe" class="secondary small" type="button">重新检测灯串</button>
+      <span id="reprobe-note" class="small-status"></span>
+    </div>
+    <p class="warn-box" id="cap-warn" hidden></p>
 
-<section class="hero"><span class="eyebrow">LightBar with SunLike LED 2700K / 5000K</span><h1 id="hero-title">运行概览</h1><p id="hero-sub">当前设备状态</p></section>
+    <section class="card light-card" id="light-card">
+      <div class="card-hd">
+        <div class="hd-title">
+          <h2>灯光控制</h2>
+        </div>
+        <div class="hd-ctrl">
+          <span class="on-note" id="on-note"></span>
+          <label class="switch" aria-label="电源开关"><input id="on-sw" type="checkbox"><span class="knob"></span></label>
+        </div>
+      </div>
 
-<nav class="tabs" role="tablist">
-<button class="tab active" data-tab="overview" role="tab">概览</button>
-<button class="tab" data-tab="update" role="tab">更新</button>
-<button class="tab" data-tab="wifi" role="tab">配网</button>
-<button class="tab" data-tab="help" role="tab">说明</button>
-<button class="tab" data-tab="advanced" role="tab">高级</button>
-</nav>
+      <!-- Satin glowing brightness bar (Option C follow + Option F stacked % / 亮度) -->
+      <div class="lum-bar" id="lum-bar" role="slider" aria-label="亮度" aria-valuemin="1" aria-valuemax="254" aria-valuenow="200" tabindex="0">
+        <div class="lum-lit" id="lum-lit"></div>
+        <div class="ed-readout is-in" id="lum-rd"><span class="ed-num" id="lum-pct">78</span><span class="ed-unit"><b>%</b><span>亮度</span></span></div>
+        <input id="level" class="sr-range" type="range" min="1" max="254" value="200" aria-hidden="true" tabindex="-1">
+      </div>
 
-<!-- ============ 概览 ============ -->
-<section class="tab-page" id="page-overview">
-<section class="card device"><div class="device-icon" aria-hidden="true"><div><i></i><b></b><em></em></div></div><div class="device-info"><h2>LightBar</h2><p>ESP32-C6 · Matter over Wi-Fi</p><span class="status-dot" id="dot"></span><span id="mode">正在连接</span></div><div class="version"><span>当前版本</span><strong id="version">—</strong></div></section>
+      <!-- Slim 2700K - 5000K spectrum slider -->
+      <div class="cct-row">
+        <span class="cct-end">2700K</span>
+        <div class="cct-track" id="cct-bar" role="slider" aria-label="色温" aria-valuemin="2700" aria-valuemax="5000" aria-valuenow="3400" tabindex="0">
+          <div class="cct-knob" id="cct-knob"><span class="cct-tip" id="cct-tip">3400K</span></div>
+        </div>
+        <span class="cct-end r">5000K</span>
+        <input id="mireds" class="sr-range" type="range" min="200" max="370" value="300" aria-hidden="true" tabindex="-1">
+      </div>
 
-<section class="card"><div class="section-head"><h2>灯光</h2><span id="light-state" class="small-status">—</span></div>
-<p class="warn-box" id="boot-warn" hidden></p>
-<p class="warn-box" id="driver-warn" hidden></p>
-<div class="warn-box" id="string-warn" hidden><span id="string-warn-text"></span> <button id="reprobe" class="secondary small">重新检测灯串</button><span id="reprobe-note" class="small-status"></span></div>
-<p class="warn-box" id="cap-warn" hidden></p>
-<div class="row row-on"><span class="row-label">开关</span><label class="switch"><input id="on-sw" type="checkbox"><span class="knob"></span></label><span class="row-val" id="on-note"></span></div>
-<div class="row row-auto"><span class="row-label">自适应</span><label class="switch"><input id="auto-sw" type="checkbox"><span class="knob"></span></label><span class="row-note" id="auto-hint">跟随太阳高度自动调整色温。手动拖动下面的色温条会退出自适应。</span></div>
-<div class="row"><span class="row-label">亮度</span><input id="level" type="range" min="1" max="254" value="200"><span class="row-val" id="level-val">79%</span></div>
-<div class="row"><span class="row-label">色温</span><input id="mireds" type="range" min="200" max="370" value="370"><span class="row-val" id="mireds-val">2700K</span></div>
-<p id="light-note" class="detail"></p></section>
+      <!-- 4 Presets (Icon + Name + Kelvin ONLY; brightness remembered per preset in NVS) -->
+      <div class="presets" id="presets">
+        <button class="preset" type="button" data-preset="sun" data-idx="0">
+          <b><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ff9f0a" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2m0 14.6v2.2M4.9 4.9l1.6 1.6m11 11 1.6 1.6M2.5 12h2.2m14.6 0h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>日光</b>
+          <small>自动色温</small>
+        </button>
+        <button class="preset" type="button" data-preset="read" data-idx="1">
+          <b><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#f5b96b" stroke-width="2"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v18H6.5A2.5 2.5 0 0 0 4 21zM20 5.5A2.5 2.5 0 0 0 17.5 3H12v18h5.5a2.5 2.5 0 0 1 2.5 0z"/></svg>阅读</b>
+          <small>4000K</small>
+        </button>
+        <button class="preset" type="button" data-preset="focus" data-idx="2">
+          <b><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#5aa9ff" stroke-width="2"><path d="M13 2 4 14h7l-1 8 10-12h-7z"/></svg>专注</b>
+          <small>5000K</small>
+        </button>
+        <button class="preset" type="button" data-preset="night" data-idx="3">
+          <b><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ff9d47" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>暖夜</b>
+          <small>2700K</small>
+        </button>
+      </div>
+      <p class="detail" id="light-note" hidden></p>
+    </section>
 
-<section class="card"><div class="section-head"><h2>环境与驱动</h2><span class="small-status" id="temp-state">—</span></div><dl class="kv">
-<div><dt>板载温度</dt><dd id="temp">—</dd></div>
-<div><dt>驱动状态</dt><dd id="chips">—</dd></div>
-<div><dt>输出 2700K</dt><dd id="str-warm" class="strings">—</dd></div>
-<div><dt>输出 5000K</dt><dd id="str-cold" class="strings">—</dd></div>
-<div><dt>输出门禁</dt><dd id="gate">—</dd></div>
-<div><dt>Matter</dt><dd id="commissioned">—</dd></div>
-<div><dt>mDNS 名字</dt><dd id="lan-name">—</dd></div>
-</dl></section>
-</section>
+    <section class="bento">
+      <div class="tile">
+        <div class="tile-top"><span>板温</span><span class="tile-st" id="temp-state">—</span></div>
+        <strong class="tile-val" id="temp">—</strong>
+        <div class="tile-sub"><span>SHT40 · <span id="version">—</span></span></div>
+      </div>
+      <div class="tile">
+        <div class="tile-top"><span>LED 驱动状态</span><span class="hide-mob">2× TPS92390</span></div>
+        <strong class="tile-val">2700 / 5000K</strong>
+        <div class="tile-sub str-row">
+          <span class="str-dots" id="str-warm" aria-label="2700K 灯串状态"></span>
+          <span class="str-dots" id="str-cold" aria-label="5000K 灯串状态"></span>
+          <span id="chips" class="tile-mut" hidden></span>
+        </div>
+      </div>
+      <div class="tile tile-wide">
+        <div class="tile-top"><span>Matter · 门禁</span><span class="tile-st" id="gate-badge">—</span></div>
+        <div class="tile-wide-body">
+          <strong class="tile-val" id="commissioned">—</strong>
+          <span class="tile-sub-inline"><i class="status-dot" id="dot" hidden></i><span id="mode" hidden></span><span id="mode-sep" hidden> · </span><span id="lan-name">—</span></span>
+        </div>
+      </div>
+    </section>
+  </section>
 
-<!-- ============ 更新 ============ -->
-<section class="tab-page" id="page-update" hidden>
-<section class="card update-card">
-<div class="section-head"><h2>安装新固件</h2><span id="device-note" class="small-status">正在核对状态</span></div>
-<label class="file-zone" for="file"><svg viewBox="0 0 48 48" width="40" height="40" aria-hidden="true"><path d="M24 31V10m-7 7 7-7 7 7M11 29v9h26v-9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg><strong>选择 firmware.bin</strong><span id="file-label">从项目 Releases 页面下载对应的 .bin</span><input id="file" type="file" accept=".bin"></label>
-<div class="notice"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 5.5v5m0 2.5v1" stroke="currentColor" stroke-width="1.5"/></svg><p>更新期间请保持供电。上传完成后设备会自行校验并重启；若新固件无法正常启动，引导程序会自动回滚。</p></div>
-<div class="actions"><button id="upload" disabled>上传并重启</button><button id="cancel" class="secondary" disabled>取消</button></div>
-</section>
-<section class="card progress-card"><div class="section-head"><h2>更新进度</h2><span id="percent">—</span></div><p id="status" role="status">等待操作。</p><progress id="progress" max="100" value="0"></progress><div class="steps"><span id="step-upload">上传</span><span id="step-verify">校验</span><span id="step-write">写入</span><span id="step-reboot">重启</span></div><p id="details" class="detail">选择固件文件后上传。</p></section>
-</section>
+  <!-- ============ 更新 ============ -->
+  <section class="tab-page" id="page-update" hidden>
+    <section class="card">
+      <div class="card-hd"><h2>固件信息</h2><span class="small-status" id="device-note">正在核对状态</span></div>
+      <dl class="kv">
+        <div><dt>当前版本</dt><dd id="upd-ver">—</dd></div>
+        <div><dt>运行分区</dt><dd id="upd-slot">—</dd></div>
+        <div><dt>硬件平台</dt><dd>LightBar · ESP32-C6</dd></div>
+      </dl>
+    </section>
+    <section class="card">
+      <div class="card-hd"><h2>本地固件升级 OTA</h2><span class="small-status" id="percent">—</span></div>
+      <label class="file-zone" for="file">
+        <svg viewBox="0 0 48 48" width="38" height="38" aria-hidden="true"><path d="M24 31V10m-7 7 7-7 7 7M11 29v9h26v-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <strong>选择 firmware.bin</strong>
+        <span id="file-label">上传后自动校验并写入备用分区</span>
+        <input id="file" type="file" accept=".bin">
+      </label>
+      <div id="ota-prog-wrap" hidden>
+        <progress id="progress" max="100" value="0" style="margin-top:16px"></progress>
+        <div class="steps"><span id="step-upload">上传</span><span id="step-verify">校验</span><span id="step-write">写入</span><span id="step-reboot">重启</span></div>
+        <p id="status" class="detail" role="status">等待操作。</p>
+        <p id="details" class="detail"></p>
+      </div>
+      <div class="actions"><button id="upload" type="button" disabled>上传并重启</button><button id="cancel" class="secondary" type="button" disabled>取消</button></div>
+    </section>
+  </section>
 
-<!-- ============ 配网 ============ -->
-<section class="tab-page" id="page-wifi" hidden>
-<section class="card"><div class="section-head"><h2>当前网络</h2><span class="small-status" id="ap-state">—</span></div><div class="ap-box"><strong id="ap-ssid">—</strong><span id="ap-hint">—</span></div>
-<p class="detail" id="prov-text">正在读取设备状态…</p><progress id="prov-bar" max="100" value="0"></progress>
-<p class="detail" id="lan-url">—</p></section>
+  <!-- ============ 配网 ============ -->
+  <section class="tab-page" id="page-wifi" hidden>
+    <section class="card">
+      <div class="card-hd"><h2>Matter 配对码</h2><span class="small-status" id="pair-state">—</span></div>
+      <div class="pair-row">
+        <div class="pair-qr-box"><img id="pair-qr" class="pair-qr" alt="Matter 配对二维码" width="164" height="164"></div>
+        <div class="pair-meta">
+          <strong id="manual-code" class="code">—</strong>
+          <p class="detail" id="code-note" style="margin-top:6px"></p>
+          <div class="actions" style="margin-top:12px">
+            <button id="pair-open" type="button">开启 10 min 配对窗</button>
+            <button id="pair-close" class="secondary" type="button" hidden>关闭配对窗口</button>
+          </div>
+          <span class="small-status" id="pair-note"></span>
+        </div>
+      </div>
+    </section>
 
-<section class="card"><div class="section-head"><h2>选择网络</h2><span class="small-status" id="scan-state">正在扫描</span></div>
-<div class="nets" id="nets"><div class="net-placeholder">正在扫描附近网络…</div></div>
-<label class="hash-label" for="pass">密码 <span>开放网络可留空</span></label>
-<input id="pass" type="password" autocomplete="off" placeholder="Wi-Fi 密码">
-<div class="actions"><button id="join" disabled>连接</button><button id="rescan" class="secondary">重新扫描</button></div>
-<label class="hash-label" for="ssid-manual">或手动输入网络名 <span>扫描不可用时用这个</span></label>
-<input id="ssid-manual" type="text" autocomplete="off" placeholder="你的 Wi-Fi 名称（区分大小写）">
-<div class="actions"><button id="join-manual" class="secondary">使用这个网络并连接</button></div>
-<p id="join-note" class="detail"></p></section>
+    <section class="card">
+      <div class="card-hd"><h2>当前网络</h2><span class="small-status" id="ap-state">—</span></div>
+      <div class="ap-box"><strong id="ap-ssid">—</strong><span id="ap-hint">—</span></div>
+      <p class="detail" id="prov-text">正在读取设备状态…</p>
+      <progress id="prov-bar" max="100" value="0" style="margin-top:10px"></progress>
+      <p class="detail" id="lan-url">—</p>
+    </section>
 
-<section class="card"><div class="section-head"><h2>Matter 配对码</h2><span class="small-status" id="pair-state">—</span></div>
-<p class="detail" style="margin-top:0">用任意支持 Matter 的生态(App)添加本设备:扫码,或选择「没有二维码」后手动输入配对码。</p>
-<div class="pair-row">
-<div class="pair-code"><span class="pair-label">手动配对码</span><strong id="manual-code" class="code">—</strong></div>
-<img id="pair-qr" class="pair-qr" alt="Matter 配对二维码" width="150" height="150">
-</div>
-<div class="actions"><button id="pair-open" class="secondary small">添加其他生态(随机码,10 分钟)</button><button id="pair-close" class="secondary small" hidden>关闭配对窗口</button><span class="small-status" id="pair-note"></span></div>
-<p class="detail" id="code-note"></p></section>
+    <section class="card">
+      <div class="card-hd"><h2>选择 Wi-Fi</h2><span class="small-status" id="scan-state">正在扫描</span></div>
+      <div class="nets" id="nets"><div class="net-placeholder">正在扫描附近网络…</div></div>
+      <label class="field-lbl" for="pass">密码</label>
+      <input id="pass" type="password" autocomplete="off" placeholder="Wi-Fi 密码（开放网络可留空）">
+      <div class="actions"><button id="join" type="button" disabled>连接</button><button id="rescan" class="secondary" type="button">重新扫描</button></div>
+      <label class="field-lbl" for="ssid-manual">或手动输入网络名</label>
+      <input id="ssid-manual" type="text" autocomplete="off" placeholder="Wi-Fi 名称（2.4 GHz，区分大小写）">
+      <div class="actions"><button id="join-manual" class="secondary" type="button">使用这个网络并连接</button></div>
+      <p id="join-note" class="detail"></p>
+    </section>
 
-<section class="card danger-card"><div class="section-head"><h2>恢复出厂设置</h2><span class="small-status">不可撤销</span></div>
-<p class="detail" style="margin-top:0">清除所有 Matter 配对(fabric / 凭证)和已保存的 Wi-Fi,亮度上限与驱动参数恢复默认,然后重启。重启后设备会重新打开 <strong>LightBar-ES-xxxx</strong> 热点（开放网络，无密码）,需要重新配网并重新添加到 Home Assistant。故障历史记录会保留。</p>
-<div class="actions"><button id="factory" class="danger">恢复出厂设置</button></div>
-<p id="factory-note" class="detail"></p></section>
-</section>
+    <section class="card danger-card">
+      <div class="card-hd"><h2>恢复出厂设置</h2></div>
+      <p class="detail" style="margin-top:0">清除 Matter 配对、Wi-Fi、预设记忆与驱动参数，重启后进入配网热点。</p>
+      <div class="actions"><button id="factory" class="danger" type="button">恢复出厂设置</button></div>
+      <p id="factory-note" class="detail"></p>
+    </section>
+  </section>
 
-<!-- ============ 说明 ============ -->
-<section class="tab-page" id="page-help" hidden>
-<section class="card"><div class="section-head"><h2>状态灯颜色</h2><span class="small-status">板上 RGB 指示灯</span></div>
-<p class="detail" style="margin-top:0">指示灯每秒刷新一次,反映安全状态机的当前状态。闪烁的颜色优先级高于常亮。</p>
-<ul class="legend">
-<li><span class="sw" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 常亮</strong><span>正常运行:输出门禁打开,灯光按设定输出。「状态灯常亮」开关关闭时此状态熄灭,只在事件时点亮。</span></div></li>
-<li><span class="sw blink" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 闪烁</strong><span>正在运行,但至少一串 LED 被驱动判定开路/短路并关闭,或一颗驱动卡在故障恢复循环(该路不亮)。概览页会标出是哪一串。重新接好后需要断电重启(本板)或点「重新检测灯串」(新板)。</span></div></li>
-<li><span class="sw blink" style="background:#3b82f6"></span><div><strong>蓝色 闪烁</strong><span>Matter 配对窗口打开(可以在 Home Assistant 里添加设备)。优先级最高,会覆盖其它颜色。</span></div></li>
-<li><span class="sw" style="background:#2dd4bf;opacity:.55"></span><div><strong>暗青色 常亮</strong><span>启动中,或输出已停止但驱动芯片在线(例如刚上电、门禁尚未打开)。</span></div></li>
-<li><span class="sw" style="background:#f59e0b"></span><div><strong>琥珀色 常亮</strong><span>上电时驱动报告 CRCERR(出厂配置加载失败),门禁锁定。只有彻底断电再上电才能清除。</span></div></li>
-<li><span class="sw blink" style="background:#ef4444"></span><div><strong>红色 闪烁</strong><span>驱动正在报告严重故障(输入过压/欠压、boost 过流/过压、电荷泵、配置电阻缺失、热关断等),输出已被切断。故障消失后 1 秒内自动恢复。</span></div></li>
-<li><span class="sw blink" style="background:#a855f7"></span><div><strong>紫色 闪烁</strong><span>板温超过保护阈值(默认 80 °C),两颗驱动输出被强制关闭;降到 68 °C 以下并持续 3 秒后自动恢复。</span></div></li>
-<li><span class="sw" style="background:#ec4899"></span><div><strong>洋红色 常亮</strong><span>两颗 TPS92390 都没有应答 I2C:驱动未供电、总线故障或硬件损坏。</span></div></li>
-</ul></section>
-<section class="card"><div class="section-head"><h2>状态灯</h2><span class="small-status" id="led-bri-val">—</span></div>
-<div class="row"><span class="row-label">状态灯常亮</span><label class="switch"><input id="led-quiet" type="checkbox"><span class="knob"></span></label><span class="small-status" id="led-quiet-note">—</span></div>
-<div class="row"><span class="row-label">亮度</span><input id="led-bri" type="range" min="0" max="255" value="96"></div>
-<p class="detail" id="led-note">拖动后立即生效并保存。0 = 状态灯完全关闭(故障指示也不再显示)。</p></section>
-</section>
+  <!-- ============ 说明 ============ -->
+  <section class="tab-page" id="page-help" hidden>
+    <section class="card">
+      <div class="card-hd"><h2>状态指示灯颜色</h2><span class="small-status">板载 RGB 指示灯</span></div>
+      <ul class="legend">
+        <li><span class="sw" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 常亮</strong><span>正常运行（静默模式熄灭）</span></div></li>
+        <li><span class="sw blink" style="background:#f5f5f0;border:1px solid #d0d0d5"></span><div><strong>白色 闪烁</strong><span>灯串开路 / 短路故障，或驱动卡在恢复循环</span></div></li>
+        <li><span class="sw blink" style="background:#3b82f6"></span><div><strong>蓝色 闪烁</strong><span>Matter 配对窗口已开启</span></div></li>
+        <li><span class="sw" style="background:#2dd4bf;opacity:.6"></span><div><strong>暗青 常亮</strong><span>启动中或输出门禁未开</span></div></li>
+        <li><span class="sw" style="background:#f59e0b"></span><div><strong>琥珀 常亮</strong><span>上电 CRCERR 锁定，需断电重启</span></div></li>
+        <li><span class="sw blink" style="background:#ef4444"></span><div><strong>红色 闪烁</strong><span>严重故障，或未检测到板温传感器 SHT40（灯光照常，过温保护降级）</span></div></li>
+        <li><span class="sw blink" style="background:#a855f7"></span><div><strong>紫色 闪烁</strong><span>过温保护已切断，降温后自动恢复</span></div></li>
+        <li><span class="sw" style="background:#ec4899"></span><div><strong>洋红 常亮</strong><span>两颗 TPS92390 均未应答 I2C</span></div></li>
+      </ul>
+    </section>
+    <section class="card">
+      <div class="card-hd"><h2>状态灯设置</h2><span class="small-status" id="led-bri-val">—</span></div>
+      <div class="row"><span class="row-label">状态灯常亮</span><label class="switch"><input id="led-quiet" type="checkbox"><span class="knob"></span></label><span class="small-status" id="led-quiet-note">—</span></div>
+      <div class="row"><span class="row-label">亮度</span><input id="led-bri" type="range" min="0" max="255" value="96"></div>
+      <p class="detail" id="led-note" hidden></p>
+    </section>
+  </section>
 
-<!-- ============ 高级 / 调试 ============ -->
-<section class="tab-page" id="page-advanced" hidden>
-<section class="card"><div class="section-head"><h2>运行参数</h2><button id="diag-refresh" class="secondary small">刷新</button></div><dl class="kv" id="diag-kv"><div><dt>—</dt><dd>读取中</dd></div></dl></section>
-<section class="card"><div class="section-head"><h2>诊断模式:独立驱动两路</h2><label class="switch"><input id="dd-on" type="checkbox"><span class="knob"></span></label></div>
-<p class="detail" style="margin-top:0">开启后绕过色温混光,两颗 TPS92390 的输出各自独立设定,可以同时 100%(热成像、效率、噪声对比用)。关闭后恢复到概览页设定的开关/亮度/色温;此模式不保存,重启自动退出。仍受安全门禁(超温、严重故障)约束。诊断模式期间,来自 App(Home Assistant / Apple 家庭)和网页概览的亮度、色温、开灯命令会被忽略;在 App 里关灯会退出诊断模式;关闭本开关即可恢复正常。</p>
-<div class="row dd-row"><span class="row-label">2700K(U12)</span><input id="dd-warm" type="range" min="0" max="100" value="0" disabled><span class="row-val" id="dd-warm-val">0%</span></div>
-<div class="row dd-row"><span class="row-label">5000K(U4)</span><input id="dd-cold" type="range" min="0" max="100" value="0" disabled><span class="row-val" id="dd-cold-val">0%</span></div>
-<div class="actions"><button id="dd-both100" class="secondary small" disabled>两路 100%</button><button id="dd-off" class="secondary small" disabled>两路 0%</button><span class="small-status" id="dd-note"></span></div></section><section class="card"><div class="section-head"><h2>LED 电流上限</h2><span class="small-status" id="cur-state">—</span></div>
-<p class="detail" style="margin-top:0">每串 LED 的最大电流(100% 亮度时的输出)。150 mA 是灯串额定值,固件硬上限;130 mA 是早期台架用的保守值。修改后立即生效并保存。</p>
-<div class="row"><span class="row-label">上限</span><select id="cur-sel"><option value="240">150 mA(额定)</option><option value="208">130 mA(保守值)</option><option value="160">100 mA</option><option value="128">80 mA</option><option value="80">50 mA</option></select></div></section>
-<section class="card"><div class="section-head"><h2>驱动参数</h2><span class="small-status" id="tune-state">—</span></div>
-<p class="detail" style="margin-top:0">写入两颗 TPS92390 的 USER_CONFIG1,立即生效并保存。不适用于当前硬件的项会置灰。</p>
-<h3 class="sub">调光过渡</h3>
-<div class="row"><span class="row-label">过渡时间</span><select id="tune-slope"><option value="0">关闭(阶跃)</option><option value="1">1 ms</option><option value="2">2 ms</option><option value="3">50 ms</option><option value="4">100 ms</option><option value="5">200 ms(默认)</option><option value="6">300 ms</option><option value="7">500 ms</option></select></div>
-<p class="hint">亮度/色温变化时的斜坡时间。越长越柔和,也越能压低 boost 的电流尖峰;与开关频率无关。</p>
-<div class="row"><span class="row-label">PWM 抖动</span><select id="tune-dither"><option value="0">关闭(默认)</option><option value="1">1 bit</option><option value="2">2 bit</option><option value="3">3 bit</option><option value="4">4 bit</option></select></div>
-<p class="hint">仅影响 Hybrid 模式 12.5% 以下的 PWM 段分辩率,一般无需开启。</p>
-<h3 class="sub">Boost 扩频 <span class="small-status" id="ss-cap-note"></span></h3>
-<div class="row"><span class="row-label">范围</span><select id="tune-ssr"><option value="0">±3.3%</option><option value="1">±4.3%</option><option value="2">±5.3%(默认)</option><option value="3">±7.2%</option></select></div>
-<div class="row"><span class="row-label">调制频率</span><select id="tune-ssm"><option value="0">200 Hz(默认)</option><option value="1">500 Hz</option><option value="2">800 Hz</option><option value="3">1.2 kHz</option></select></div>
-<div class="row"><span class="row-label">伪随机</span><label class="switch"><input id="tune-ssp" type="checkbox"><span class="knob"></span></label><span class="row-val" id="tune-uc1">—</span></div>
-<p class="hint" id="ss-hint">芯片内置扩频,仅在 BST_SYNC 接高电平的板子(PCB3_3)上生效;BST_SYNC 由主控提供时钟的板子上由固件扩频接管,这里不可用。</p>
-<h3 class="sub">Boost 时钟 <span class="small-status" id="sync-cap-note"></span></h3>
-<div class="row"><span class="row-label">开关频率</span><select id="sync-freq" disabled><option value="0">由 BST_FSET 电阻决定</option></select></div>
-<p class="hint" id="sync-hint">主控通过 BST_SYNC 提供时钟的板子上可在 200–400 kHz 间选择;当前板由电阻固定,不可调。</p>
-<p class="detail" id="tune-note"></p></section>
+  <!-- ============ 高级 ============ -->
+  <section class="tab-page" id="page-advanced" hidden>
+    <!-- 1. Dual-channel diagnostic drive (clean glowing pill bars, readouts above) -->
+    <section class="card">
+      <div class="card-hd">
+        <div class="hd-title"><h2>双路诊断</h2><span class="diag-lock-pill" id="dd-lock-pill" hidden>HA / Apple 已锁定</span></div>
+        <label class="switch" aria-label="双路诊断开关"><input id="dd-on" type="checkbox"><span class="knob"></span></label>
+      </div>
+      <div class="dd-grid">
+        <div class="dd-chan">
+          <div class="dd-head"><span class="dd-lbl warm">2700K U12 · 0x3A</span><strong class="dd-val" id="dd-warm-val">0%</strong></div>
+          <div class="pbar" id="dd-warm-bar"><div class="pbar-fill warm" id="dd-warm-fill"></div><input id="dd-warm" class="sr-range" type="range" min="0" max="100" value="0" disabled></div>
+        </div>
+        <div class="dd-chan">
+          <div class="dd-head"><span class="dd-lbl cool">5000K U4 · 0x3B</span><strong class="dd-val" id="dd-cold-val">0%</strong></div>
+          <div class="pbar" id="dd-cold-bar"><div class="pbar-fill cool" id="dd-cold-fill"></div><input id="dd-cold" class="sr-range" type="range" min="0" max="100" value="0" disabled></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="dd-both100" class="secondary small" type="button" disabled>两路 100%</button>
+        <button id="dd-off" class="secondary small" type="button" disabled>两路 0%</button>
+        <span class="small-status" id="dd-note"></span>
+      </div>
+    </section>
 
-<section class="card"><div class="section-head"><h2>TPS92390 寄存器</h2><span class="small-status" id="diag-time">—</span></div>
-<div class="regwrap"><table class="regs" id="regs"><thead><tr><th>reg</th><th>warm 0x3A</th><th>cold 0x3B</th><th>含义</th></tr></thead><tbody></tbody></table></div></section>
-<section class="card"><div class="section-head"><h2>故障历史</h2><span class="small-status" id="hist-count">—</span></div><div class="regwrap"><table class="regs" id="hist"><thead><tr><th>#</th><th>原因</th><th>warm SUP/BST/LED</th><th>cold SUP/BST/LED</th></tr></thead><tbody></tbody></table></div></section>
-<section class="card"><div class="section-head"><h2>HTTP API</h2><span class="small-status" id="api-base">—</span></div>
-<p class="detail" style="margin-top:0">本页面没有任何后台服务,所有数据都来自设备自带的 HTTP 服务器(端口 80,无鉴权,仅限局域网)。页面读状态的方式:<strong>每 2 秒 GET /api/status</strong> 刷新概览;进入「高级」时再 GET /api/diag 与 /api/log;配网页每 2 秒 GET /api/prov。控件改动经 POST 发出,表单编码 <code>application/x-www-form-urlencoded</code>,响应均为 JSON。你可以用 curl / Home Assistant RESTful / 任何脚本直接调用。</p>
-<div class="regwrap"><table class="regs api"><thead><tr><th>方法</th><th>路径</th><th>参数</th><th>说明</th></tr></thead><tbody>
-<tr><td>GET</td><td>/api/status</td><td>—</td><td>运行状态(页面主数据源):version, state, gate, temp, light{on,level,mireds}, auto, fsm[2], driver, level_cap, current_code, chips_ack, ip, commissioned, led_brightness, uptime, strings{n, warm{fault,kind}, cold{fault,kind}}, reprobe, rev, hw{warm/cold: mode, strings, boost_khz, pwm_hz, invstring}(芯片 1Eh 自检), diag{on,warm,cold}, chips[{fsm,stuck,want}](stuck = 该路要亮却 ≥3 s 未进 NORMAL)</td></tr>
-<tr><td>GET</td><td>/api/diag</td><td>—</td><td>两颗 TPS92390 寄存器 00/02/0E/10/12/14/16/18/1A/1C/1E、堆、RSSI、boots、crit_events、tune、最近 8 条故障历史</td></tr>
-<tr><td>GET</td><td>/api/log</td><td>—</td><td>本次开机以来的事件环(64 条):wifi / matter / light / sm / ota / web / cli</td></tr>
-<tr><td>GET</td><td>/api/prov</td><td>—</td><td>配网状态、热点 SSID、IP、Matter 手动配对码与 QR 载荷</td></tr>
-<tr><td>GET</td><td>/api/scan</td><td>start=1 启动扫描</td><td>附近 Wi-Fi 列表(异步,轮询直到 scanning=0)</td></tr>
-<tr><td>POST</td><td>/api/light</td><td>on=0|1 level=1-254 mireds=200-370</td><td>设灯。任一参数可省略:缺 on 保持开关、缺 mireds 保持色温(自适应时页面就这样发)</td></tr>
-<tr><td>POST</td><td>/api/auto</td><td>on=0|1(省略 = 切换)</td><td>日光自适应色温开关</td></tr>
-<tr><td>POST</td><td>/api/diagdrive</td><td>on=0|1 warm=0-100 cold=0-100</td><td>诊断模式:绕过色温混光,按百分比独立驱动两颗芯片;易失,不持久化</td></tr>
-<tr><td>POST</td><td>/api/strings/reprobe</td><td>—</td><td>EN 断电重启驱动以重新启用已接好的灯串(新板);本板返回 ok=0 并提示断电</td></tr>
-<tr><td>POST</td><td>/api/cur</td><td>level=0x10-0xF0(8 位,电流码 = level×16)</td><td>每串 LED 电流上限,夹到额定 0xF0 = 150 mA,持久化</td></tr>
-<tr><td>POST</td><td>/api/cap</td><td>level=8-254</td><td>亮度上限,持久化</td></tr>
-<tr><td>POST</td><td>/api/tune</td><td>slope=0-7 dither=0-4 ss_range=0-3 ss_mod=0-3 ss_pseudo=0|1</td><td>驱动参数(任一子集):过渡时间/抖动/芯片扩频,即时写两颗芯片并持久化;ss_* 仅在 rev=PCB3_3(BST_SYNC 接高)上有效</td></tr>
-<tr><td>POST</td><td>/api/led</td><td>brightness=0-255&amp;quiet=0|1</td><td>状态灯亮度 / 常亮设置(quiet=1 即关闭常亮),持久化</td></tr>
-<tr><td>POST</td><td>/api/prov</td><td>ssid= pass=</td><td>加入 Wi-Fi(经 Matter 网络驱动写入,异步)</td></tr>
-<tr><td>POST</td><td>/update</td><td>原始 .bin 字节流</td><td>OTA 写入备用分区并重启;新镜像自检失败自动回滚</td></tr>
-<tr><td>POST</td><td>/api/factory_reset</td><td>confirm=yes</td><td>清除 Matter fabric / Wi-Fi / 亮度上限 / 驱动参数 / 灯光记忆,重启进配网热点</td></tr>
-</tbody></table></div>
-<p class="detail">示例:<code>curl -s http://<span class="api-ip">设备IP</span>/api/status</code> <code>curl -X POST -d "on=1&amp;level=180&amp;mireds=300" http://<span class="api-ip">设备IP</span>/api/light</code></p></section><section class="card"><div class="section-head"><h2>事件日志</h2><button id="log-refresh" class="secondary small">刷新</button></div><p class="detail" style="margin-top:0">设备本次开机以来的事件(重启即清空):网络、Matter 会话、每条灯光命令的来源与结果、状态机跳转。</p><div class="regwrap"><table class="regs" id="evlog"><thead><tr><th>t</th><th>来源</th><th>事件</th></tr></thead><tbody></tbody></table></div></section>
-<details class="technic"><summary>原始 JSON</summary><p class="detail" id="diag-json">—</p></details>
-</section>
+    <!-- 2. Dedicated collapsible task stack card -->
+    <section class="card" id="stacks-card">
+      <div id="stacks-card-body">
+        <details class="card-fold" id="stacks-fold">
+          <summary><span>任务栈</span><span class="fold-val">—<span class="chev">▾</span></span></summary>
+        </details>
+      </div>
+    </section>
 
-<footer>LightBar · ESP32-C6 · Matter over Wi-Fi<br>开源项目 · 固件未签名，仅建议在可信局域网使用</footer>
+    <!-- 3. Runtime parameters -->
+    <section class="card">
+      <div class="card-hd"><h2>运行参数</h2><button id="diag-refresh" class="secondary small" type="button">刷新</button></div>
+      <div class="kv-3" id="diag-top3"></div>
+      <dl class="kv" id="diag-kv"><div><dt>—</dt><dd>读取中</dd></div></dl>
+    </section>
+
+    <!-- 4. Current limit -->
+    <section class="card">
+      <div class="card-hd"><h2>LED 电流上限</h2><span class="small-status" id="cur-state">—</span></div>
+      <div class="row"><span class="row-label">上限</span><select id="cur-sel"><option value="240">150 mA（额定）</option><option value="208">130 mA（保守值）</option><option value="160">100 mA</option><option value="128">80 mA</option><option value="80">50 mA</option></select></div>
+    </section>
+
+    <!-- 5. Driver tuning -->
+    <section class="card">
+      <div class="card-hd"><h2>驱动参数</h2><span class="small-status" id="tune-state">—</span></div>
+      <h3 class="sub">调光过渡</h3>
+      <div class="row"><span class="row-label">过渡时间</span><select id="tune-slope"><option value="0">关闭（阶跃）</option><option value="1">1 ms</option><option value="2">2 ms</option><option value="3">50 ms</option><option value="4">100 ms</option><option value="5">200 ms（默认）</option><option value="6">300 ms</option><option value="7">500 ms</option></select></div>
+      <div class="row"><span class="row-label">PWM 抖动</span><select id="tune-dither"><option value="0">关闭（默认）</option><option value="1">1 bit</option><option value="2">2 bit</option><option value="3">3 bit</option><option value="4">4 bit</option></select></div>
+      <h3 class="sub">Boost 扩频 <span class="small-status" id="ss-cap-note"></span></h3>
+      <div class="row"><span class="row-label">范围</span><select id="tune-ssr"><option value="0">±3.3%</option><option value="1">±4.3%</option><option value="2">±5.3%（默认）</option><option value="3">±7.2%</option></select></div>
+      <div class="row"><span class="row-label">调制频率</span><select id="tune-ssm"><option value="0">200 Hz（默认）</option><option value="1">500 Hz</option><option value="2">800 Hz</option><option value="3">1.2 kHz</option></select></div>
+      <div class="row"><span class="row-label">伪随机</span><label class="switch"><input id="tune-ssp" type="checkbox"><span class="knob"></span></label><span class="row-val" id="tune-uc1">—</span></div>
+      <h3 class="sub">Boost 时钟 <span class="small-status" id="sync-cap-note"></span></h3>
+      <div class="row"><span class="row-label">开关频率</span><select id="sync-freq" disabled><option value="0">由 BST_FSET 电阻决定</option></select></div>
+      <p class="hint" id="sync-hint"></p>
+      <p class="detail" id="tune-note" hidden></p>
+    </section>
+
+    <!-- 6. Registers, fault history, API, log, raw JSON -->
+    <section class="card">
+      <div class="card-hd"><h2>TPS92390 寄存器</h2><span class="small-status" id="diag-time">—</span></div>
+      <div class="regwrap"><table class="regs" id="regs"><thead><tr><th>reg</th><th>warm 0x3A</th><th>cold 0x3B</th><th>含义</th></tr></thead><tbody></tbody></table></div>
+    </section>
+    <section class="card">
+      <div class="card-hd"><h2>故障历史</h2><span class="small-status" id="hist-count">—</span></div>
+      <div class="regwrap"><table class="regs" id="hist"><thead><tr><th>#</th><th>原因</th><th>warm SUP/BST/LED</th><th>cold SUP/BST/LED</th></tr></thead><tbody></tbody></table></div>
+    </section>
+    <section class="card">
+      <div class="card-hd"><h2>HTTP API</h2><span class="small-status" id="api-base">—</span></div>
+      <div class="regwrap"><table class="regs api"><thead><tr><th>方法</th><th>路径</th><th>参数</th><th>说明</th></tr></thead><tbody>
+        <tr><td>GET</td><td>/api/status</td><td>—</td><td>运行状态快照（含 <code>light</code> / <code>auto</code> / <code>presets{active,mem[4]}</code> / <code>strings</code> / <code>diag</code> / <code>hw</code>）</td></tr>
+        <tr><td>GET</td><td>/api/diag</td><td>—</td><td>寄存器、堆、任务栈、RSSI、boots、crit_events、tune 与最近 8 条故障历史</td></tr>
+        <tr><td>GET</td><td>/api/log</td><td>—</td><td>本次开机以来 64 条事件环</td></tr>
+        <tr><td>GET</td><td>/api/prov</td><td>—</td><td>配网状态、热点 SSID、IP</td></tr>
+        <tr><td>GET</td><td>/api/pairing</td><td>—</td><td>Matter 手动配对码与窗口状态（POST action=open&amp;secs=600 / close）</td></tr>
+        <tr><td>GET</td><td>/api/scan</td><td>start=1</td><td>异步扫描附近 2.4 GHz Wi-Fi</td></tr>
+        <tr><td>POST</td><td>/api/light</td><td>on / level / mireds</td><td>设灯（缺省保持；带 level 且激活预设时自动更新该预设记忆；带 mireds 退出自适应与预设）</td></tr>
+        <tr><td>POST</td><td>/api/preset</td><td>id=sun|read|focus|night</td><td>切换预设并从 NVS 恢复该预设记忆亮度（诊断模式下拒绝）</td></tr>
+        <tr><td>POST</td><td>/api/auto</td><td>on=0|1</td><td>日光自适应色温开关</td></tr>
+        <tr><td>POST</td><td>/api/diagdrive</td><td>on / warm / cold</td><td>双路独立诊断（0–100%，易失不保存）</td></tr>
+        <tr><td>POST</td><td>/api/strings/reprobe</td><td>—</td><td>重新检测灯串（新板支持）</td></tr>
+        <tr><td>POST</td><td>/api/cur</td><td>level=0x10-0xF0</td><td>每串电流上限（硬上限 0xF0 = 150 mA）</td></tr>
+        <tr><td>POST</td><td>/api/cap</td><td>level=8-254</td><td>全局亮度上限</td></tr>
+        <tr><td>POST</td><td>/api/tune</td><td>slope / dither / ss_*</td><td>USER_CONFIG1 调音参数</td></tr>
+        <tr><td>POST</td><td>/api/led</td><td>brightness / quiet</td><td>状态灯亮度与常亮开关</td></tr>
+        <tr><td>POST</td><td>/api/prov</td><td>ssid / pass</td><td>加入 Wi-Fi</td></tr>
+        <tr><td>POST</td><td>/update</td><td>原始 .bin</td><td>OTA 写入备用分区并重启</td></tr>
+        <tr><td>POST</td><td>/api/factory_reset</td><td>confirm=yes</td><td>恢复出厂设置（保留故障历史）</td></tr>
+      </tbody></table></div>
+    </section>
+    <section class="card">
+      <div class="card-hd"><h2>事件日志</h2><button id="log-refresh" class="secondary small" type="button">刷新</button></div>
+      <div class="regwrap"><table class="regs" id="evlog"><thead><tr><th>t</th><th>来源</th><th>事件</th></tr></thead><tbody></tbody></table></div>
+    </section>
+    <details class="technic"><summary>原始 JSON</summary><p class="detail" id="diag-json">—</p></details>
+  </section>
 </main>
-</body></html>
+</body>
+</html>

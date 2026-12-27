@@ -159,9 +159,16 @@ typedef struct {
 } tps_identity_t;
 
 /* Error codes: keep the I2C layer's own codes untouched and use these two for
- * chip-level outcomes so callers can tell "bus broke" from "chip disagrees". */
-#define TPS_ERR_VERIFY_MISMATCH  ESP_ERR_INVALID_RESPONSE /* readback != written (see notes on 02h) */
-#define TPS_ERR_NOT_READY        ESP_ERR_INVALID_STATE    /* FSM below STANDBY: I2C not accessible yet */
+ * chip-level outcomes so callers can tell "bus broke" from "chip disagrees".
+ * They must be codes the IDF I2C master driver never returns itself: it reports
+ * a NACK or a timed-out transfer as ESP_ERR_INVALID_RESPONSE (and uses
+ * ESP_ERR_TIMEOUT / ESP_ERR_INVALID_STATE / ESP_ERR_INVALID_ARG on other paths),
+ * so reusing one of those made a failed write look like a verify mismatch.
+ * In the logs esp_err_to_name() prints the two as ESP_ERR_INVALID_CRC and
+ * ESP_ERR_NOT_FINISHED; for this driver the first one means "read-back
+ * differs", no CRC is involved. */
+#define TPS_ERR_VERIFY_MISMATCH  ESP_ERR_INVALID_CRC      /* readback != written (see notes on 02h) */
+#define TPS_ERR_NOT_READY        ESP_ERR_NOT_FINISHED     /* FSM below STANDBY: I2C not accessible yet */
 
 /* ---------------- low level ---------------- */
 esp_err_t tps92390_add_device(i2c_master_bus_handle_t bus, uint8_t addr7, uint32_t hz,

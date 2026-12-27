@@ -70,7 +70,8 @@
 
 锁/同步点：
 
-- **`tps_bus_lock()`**：所有 I²C 访问（监视、配置、自检、CLI、网页诊断）必须持锁；`tps_bus` 内有总线恢复逻辑。
+- **`tps_bus_lock()`**：所有 I²C 访问（监视、配置、自检、CLI、网页诊断）必须持锁（递归互斥量）；`tps_bus` 的
+  总线恢复（9 个时钟脉冲）只在初始化时做一次，运行中传输失败不会触发。
 - **`evlog` 互斥量**：事件环形缓冲写入/读取（`evlog()` 可从任意任务调用）。
 - **`rgb_status` 互斥量**：WS2812 刷新与亮度修改串行化。
 - **`s_syncing`**（`app_matter.cpp`）：内部同步发布属性时置位，防止属性回调把"自己发布的"当成控制器命令
@@ -78,10 +79,13 @@
 - **CHIP 栈锁**：`attribute::update()` 内部已加 `esp_matter::lock::ScopedChipStackLock`；配对窗口
   API 在 HTTP 任务里直接多步调用 CHIP，因此在外层显式持锁。WiFi 连接/工厂复位通过
   `ScheduleWork` 投递到 Matter 任务执行。
-- 注意：`lightbar_out_set()`/`lightbar_out_apply()` 只在单一路径被调用（网页、Matter 回调、日光任务、
-  CLI），没有全局互斥；不要在 ISR 里调用。若增加新的并发写者，需要重新评估。
+- 注意：`s_target` 由 `lightbar_out.c` 内的临界区 `s_target_mux` 保护，提供字段级原子更新
+  `lightbar_out_set_fields(on, level, mireds)`（传 `<0` 保持原值），避免多任务并发读-改-写互相覆盖；
+  不要在 ISR 里调用 `lightbar_out_apply()`。
 - `s_syncing` 是单个 bool，不是锁；所有内部发布都在调用者任务里同步完成（`attribute::update` 回调同步执行）。
-  不要从两个任务同时调用 `lb_matter_sync_target()`（当前调用者：网页 light、日光任务、启动恢复、CLI）。
+  `lb_matter_sync_target()` 和 `lb_matter_report_diag()` 先拿 CHIP 栈锁再置位、放锁前清掉，所以 Matter
+  任务看不到别的任务置的标志，多个任务可以同时调用（调用者：网页 light、日光任务、启动恢复、CLI、
+  Matter 任务的 `kServerReady`、诊断上报）。
 
 ## 4. 控制链路
 
@@ -94,14 +98,15 @@ ColorControl(0x0300，CT 特性) + ModeSelect(0x0050) + 通用 cluster（Descrip
 `attribute_cb()`（`app_matter.cpp`）：
 
 1. `PRE_UPDATE`：
-   - 诊断模式开启时，拒绝 OnOff/CurrentLevel/ColorTemperature 的写入（`ESP_ERR_INVALID_STATE`）；
-     唯一例外是 OnOff=false（安全出口）。
+   - 诊断模式开启时，拒绝所有 OnOff/CurrentLevel/ColorTemperature 的控制器写入（`ESP_ERR_INVALID_STATE`，
+     诊断模式拥有最高优先级，事件日志 10 s 限频）；`ModeSelect`（`Operating mode`）保持可写，供 HAOS
+     查看 `Diagnostic` 或显式切回 `Normal`。
    - 其它写入放行。
 2. `POST_UPDATE`：
    - ModeSelect `CurrentMode`：`Diagnostic` ↔ 诊断模式开关（`lightbar_out_set_diag`）。
-   - OnOff/Level/CT：先更新影子 `s_on/s_level/s_mireds`；若 `s_syncing` 直接返回（内部发布）。
-   - 若仍在诊断模式（只有显式关灯能走到这里）：退出诊断、保留目标亮度/色温、关灯。
-   - 否则记录 `evlog("matter", ...)`，调用 `lightbar_out_set(s_on, s_level, s_mireds)`。
+   - OnOff/Level/CT：更新调试影子 `s_on/s_level/s_mireds`（供 `/api/status.matter` 观察）；若 `s_syncing` 直接返回（内部发布）。
+   - 否则记录被写入的单个字段，调用 `lightbar_out_set_fields()`（影子值**不再**回写覆盖 `s_target`），
+     并记录 `evlog("matter", ...)`。
    - 手动写色温会 `solar_policy_note_manual_ct()`，退出日光跟随。
 
 ### 4.2 网页 → 设备
@@ -115,7 +120,7 @@ ColorControl(0x0300，CT 特性) + ModeSelect(0x0050) + 通用 cluster（Descrip
 ### 4.3 日光跟随
 
 `solar_policy.c` 仅改色温（`mireds`），每 60 s 计算一次（太阳高度 → mireds），调用
-`lightbar_out_set(t.on, t.level, m)` 后 `lb_matter_sync_target()`。手动写色温（Matter/网页/CLI）
+`lightbar_out_set_mireds(m)`（只写色温，不回写开关和亮度）后 `lb_matter_sync_target()`。手动写色温（Matter/网页/CLI）
 会 `solar_policy_note_manual_ct()` 关闭 auto。网页 `POST /api/auto` 可开关；状态见
 `/api/status.auto`。
 
@@ -123,7 +128,8 @@ ColorControl(0x0300，CT 特性) + ModeSelect(0x0050) + 通用 cluster（Descrip
 
 - `s_target` = {on, level 0..254, mireds}；`lightbar_out_set()` 更新目标并 `lightbar_out_apply()`。
 - `lightbar_out_apply()`：
-  - `s_inhibit` 或安全门禁未开 → 返回 `ESP_ERR_INVALID_STATE`（不写 BRT）；
+  - `s_inhibit` 或安全门禁未开 → 返回 `ESP_ERR_INVALID_STATE`（不写 BRT）；拿到总线锁之后再查一次
+    （等锁期间门禁可能已经关闭）；
   - 正常模式：`lb_mix(level, mireds)` → warm/cold 0..65535；`level_cap` 限制总亮度；
   - 诊断模式：warm/cold 由 `warm_pct/cold_pct` 直接换算 0..65535（绕过混光），并忽略亮度目标；
   - 每颗芯片：首次配置（USER_CONFIG1、LED_CURR_CONFIG，必要时写 0 再配置）→ 写 `DISPLAY_BRT`；
@@ -132,12 +138,16 @@ ColorControl(0x0300，CT 特性) + ModeSelect(0x0050) + 通用 cluster（Descrip
 - `lightbar_out_set_current()`：设置每串电流上限（`LB_CODE_MAX` 夹紧）；持久化。
 - `lightbar_out_set_tuning()`：改 USER_CONFIG1 的 slope/dither/扩频参数；持久化。
 - `lightbar_out_set_diag()`：切换诊断模式并 `lb_matter_report_diag()`。
-- `lightbar_out_emergency_off()`：门禁关闭/OTA 前强制 BRT=0。
+- `lightbar_out_emergency_off()`：门禁关闭/OTA 前强制 BRT=0（每颗芯片最多写 3 次）。
+- `lightbar_out_hold_off()`：监视任务每秒调用一次；门禁关闭或输出被 inhibit（OTA、恢复出厂）期间重写
+  BRT=0，其余时候什么都不做。
 
 ### 4.5 安全门禁（`safety_sm.c`）
 
-状态机：`BOOT → NOCHIPS / DISARMED / BLOCKED_CRCERR / ARM_OK`。
+状态机：`BOOT → NOCHIPS / DISARMED / BLOCKED_CRCERR / FAULT_LOCKOUT / ARM_OK`。
 `ARM_OK` 表示软件门禁打开（允许往 BRT 写值）；当前板 EN 硬接，并不代表硬件被"武装"。
+严重故障关灯后最多自动重开 5 次（`CRIT_RETRY_MAX`）；用完后停在 `FAULT_LOCKOUT`，保持关灯，直到重启
+或 CLI `clr`。点亮且无严重故障的时间累计满 600 s 后计数清零（关灯期间不计，严重故障再次关闭门禁时重新计）。
 
 1 Hz 监视内容：
 
@@ -146,11 +156,15 @@ ColorControl(0x0300，CT 特性) + ModeSelect(0x0050) + 通用 cluster（Descrip
 - LED 串故障（只看已配置的 3 串；`INVSTRING` 忽略）；ALL_LED_FAULT 锁存提示；
 - `chip_stuck_track()`：请求点亮但 FSM 连续 ≥3 s 非 NORMAL → `STUCK`（VINOCP 循环）；
 - `USER_CONFIG1` 指纹变化 → 判定芯片掉电/复位 → 重新配置；
+- 上一次 `lightbar_out_apply()` 有写失败，或有芯片当时没应答被跳过而现在恢复应答 → 下一轮开头补一次
+  `apply()`（写失败最多连续重试 5 次；门禁关闭或输出被 inhibit 时不补）；
 - 严重故障掩码 `SUPPLY_CRIT`（当前板 `VINOCP` 为 log-only，其余按手册）+ `BOOST_CRIT`；
 - 状态变化时写 `evlog("sm", ...)`；门禁关闭时 `lightbar_out_emergency_off()`，重新打开时 `lightbar_out_apply()`；
 - 保存灯光目标：目标变化后延迟约 5 s 批量写 NVS（`persist_light_target_poll`），避免滑条每步写 Flash。
 
-过温保护：`thermal_poll()` 生效，SHT4x 失败时降级（仍允许输出，但日志警告，`/api/status.temp_valid=0`）。
+过温保护：`thermal_poll()` 生效。读不到板温时（SHT4x 没应答，或连续 5 次读失败）将
+`/api/status.temp_valid` 置 0 并置位 `LB_ST_NO_TEMP`（状态灯红色闪烁，不受静默模式屏蔽），
+但软件门禁保持打开、LED 照常可点亮（过温保护降级）；连续 3 次读到后恢复；上电没应答的传感器每秒重新探测。
 
 ### 4.6 状态灯（`rgb_status.c`）
 
@@ -163,7 +177,7 @@ ColorControl(0x0300，CT 特性) + ModeSelect(0x0050) + 通用 cluster（Descrip
 | 蓝闪 | Matter 配对窗口打开（最高优先级） |
 | 暗青常亮 | 启动/未开闸但芯片在线 |
 | 琥珀常亮 | 上电 CRCERR 锁存 |
-| 红闪 | 当前严重故障 |
+| 红闪 | 当前严重故障、自动重试次数用完（`FAULT_LOCKOUT`），或板温传感器未响应/连续读失败（`LB_ST_NO_TEMP`，灯光照常但过温降级） |
 | 紫闪 | 板温超阈值 |
 | 洋红常亮 | 两颗 TPS92390 都无 I²C 应答 |
 
@@ -280,7 +294,8 @@ CHIP 的 WiFi/factory API（会触发栈锁断言重启）。工厂复位/忘记
   `lightbar_out_emergency_off()`（整个写 Flash 期间灯灭）；`esp_ota_begin` 写入下一更新分区。
 - 结尾：`lb_ota_stream_end_and_reboot()` 设置启动分区并重启；失败/超时（10 次 recv timeout）→ abort 释放锁。
 - 启动确认：`app_main` 最后若 `lb_ota_pending_verify()`，等 3 s 后 `lb_ota_mark_valid(boot_ok)`：
-  `boot_ok` 由 `lb_mix`/`lb_solar` 自检 + 至少一颗驱动 ACK 决定（SHT4x 失败不算）；失败则
+  `boot_ok` 由 `lb_mix`/`lb_solar` 自检 + 至少一颗驱动 ACK + Matter 启动成功 + HTTP 服务器启动成功
+  决定（SHT4x 失败不算）；失败则
   `esp_ota_mark_app_invalid_rollback_and_reboot()` 立即回滚（不留 PENDING 隐患）。
 - 版本号来自 `firmware/version.txt` → app descriptor → `lb_ota_version()` / `/api/status.version`。
 
@@ -330,5 +345,5 @@ NVS 统计可在 `GET /api/diag.nvs` 查看（`used/free/total/ns`）。**持久
 5. 网页 `form_get()` 是手动解析 urlencoded，**每个参数都必须能独立取到**（曾在第一次 split 后截断缓冲导致
    只读到第一个参数）；不要改回原地破坏性解析；
 6. 新增 HTTP handler 要检查 `reg()` 返回值并确认 `max_uri_handlers` 足够（当前 24，已用 22 个路由）；
-7. 不要在 `monitor_task` 里做长时间阻塞（看门狗 5 s）；I²C 访问持锁但单次读 100 kHz 很慢，已按需读取；
+7. 不要在 `monitor_task` 里做长时间阻塞（看门狗 5 s，超时会重启芯片）；I²C 访问持锁但单次读 100 kHz 很慢，已按需读取；
 8. 不要在中断/高优先级任务里调用 `evlog`/NVS/网络。

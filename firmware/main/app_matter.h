@@ -19,7 +19,9 @@
 extern "C" {
 #endif
 
-void lightbar_matter_start(void);
+/* Create the Matter node and the light endpoint and start the stack. Returns
+ * false when the node, the endpoint or the stack itself could not be started. */
+bool lightbar_matter_start(void);
 
 /* Onboarding codes for the provisioning page: the 11-digit manual setup code and
  * the base38 QR payload. Both need the Matter stack to be initialised. */
@@ -64,6 +66,10 @@ void lb_matter_get_shadow(bool *on, uint8_t *level, uint16_t *mireds);
  * subscription reports), so a stale shadow cannot mask a stale publish. */
 void lb_matter_get_model(bool *on, uint8_t *level, uint16_t *mireds);
 
+/* Read ColorMode (0x0008) and EnhancedColorMode (0x4001) straight out of the
+ * Matter data model for /api/status diagnostics. */
+void lb_matter_get_color_modes(uint8_t *cm, uint8_t *ecm);
+
 /* Multi-admin: open a commissioning window using a freshly generated random
  * passcode (shown to the user), so another ecosystem can be added without
  * revealing the permanent setup code. Returns ESP_ERR_INVALID_STATE when a
@@ -74,6 +80,9 @@ int lb_matter_pairing_state(uint32_t *remaining_s, int *ours);
 esp_err_t lb_matter_close_pairing_window(void);
 const char *lb_matter_pairing_qr(void);
 const char *lb_matter_pairing_manual(void);
+
+/* FreeRTOS handle of the CHIP/Matter task (NULL if not captured yet). */
+void *lb_matter_task_handle(void);
 
 #ifdef __cplusplus
 }

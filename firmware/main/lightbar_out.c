@@ -21,6 +21,8 @@
 #include "safety_sm.h"
 #include "app_matter.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "lb-out";
 
@@ -51,6 +53,7 @@ static lb_target_t s_target = {
     .level = 200,
     .mireds = LB_CT_WARM_MIREDS,
 };
+static portMUX_TYPE s_target_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_current_code = LB_LED_CURRENT_LEVEL;
 static uint8_t s_level_cap = 254;
 static bool s_gate_warned;
@@ -60,10 +63,32 @@ static lb_diag_drive_t s_diag; /* diagnostic per-channel drive, volatile (never 
  * lightbar_out_note_chip_reset() when the monitor sees a reset fingerprint. */
 static bool s_configured[2];
 static uint16_t s_brt_goal[2]; /* last DISPLAY_BRT written per chip - lets the monitor tell "stuck" from "off" */
+/* Catching up after a failed apply(). apply() notes what it could not do, and
+ * the monitor calls it again on its next pass while lightbar_out_retry_pending():
+ *  - s_apply_fail_streak: apply() calls in a row that could not write a chip
+ *    which answers (saturates); retried while it is 1..APPLY_RETRY_MAX;
+ *  - s_skipped[i]: chip i was not answering when apply() ran, so it was not
+ *    written; retried on the monitor pass after the one that sees it answer. */
+#define APPLY_RETRY_MAX 5
+static uint8_t s_apply_fail_streak;
+static bool s_skipped[2];
 
 bool lightbar_out_channel_requested(int idx)
 {
     return (idx >= 0 && idx < 2) && s_brt_goal[idx] > 0;
+}
+
+bool lightbar_out_retry_pending(void)
+{
+    if (s_inhibit) {
+        return false; /* apply() refuses anyway (OTA, factory reset) */
+    }
+    for (int i = 0; i < 2; i++) {
+        if (s_skipped[i] && tps_bus_chip(i)->ack) {
+            return true; /* a chip apply() had to skip answers again */
+        }
+    }
+    return s_apply_fail_streak > 0 && s_apply_fail_streak <= APPLY_RETRY_MAX;
 }
 
 uint16_t lightbar_out_expected_uc1(void)
@@ -160,11 +185,19 @@ uint8_t lightbar_out_level_cap(void)
     return s_level_cap;
 }
 
-void lightbar_out_set(bool on, uint8_t level, uint16_t mireds)
+void lightbar_out_set_fields(int on, int level, int mireds)
 {
-    s_target.on = on;
-    s_target.level = level > 254 ? 254 : level;
-    s_target.mireds = mireds;
+    taskENTER_CRITICAL(&s_target_mux);
+    if (on >= 0) {
+        s_target.on = (on != 0);
+    }
+    if (level >= 0) {
+        s_target.level = (uint8_t)(level > 254 ? 254 : level);
+    }
+    if (mireds >= 0) {
+        s_target.mireds = (uint16_t)mireds;
+    }
+    taskEXIT_CRITICAL(&s_target_mux);
     esp_err_t e = lightbar_out_apply();
     if (e == ESP_ERR_INVALID_STATE && !s_gate_warned) {
         s_gate_warned = true;
@@ -172,9 +205,24 @@ void lightbar_out_set(bool on, uint8_t level, uint16_t mireds)
     }
 }
 
+void lightbar_out_set(bool on, uint8_t level, uint16_t mireds)
+{
+    lightbar_out_set_fields(on ? 1 : 0, (int)level, (int)mireds);
+}
+
+void lightbar_out_set_mireds(uint16_t mireds)
+{
+    lightbar_out_set_fields(-1, -1, (int)mireds);
+}
+
 void lightbar_out_get(lb_target_t *out)
 {
+    if (out == NULL) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_target_mux);
     *out = s_target;
+    taskEXIT_CRITICAL(&s_target_mux);
 }
 
 uint8_t lightbar_out_current_code(void)
@@ -203,6 +251,9 @@ void lightbar_out_inhibit(bool on)
         ESP_LOGW(TAG, "outputs INHIBITED (apply() is a no-op until released)");
     } else {
         ESP_LOGW(TAG, "outputs released");
+        /* Put the stored target back (gate permitting). Without this an aborted
+         * OTA left the lamp dark until the next light command. */
+        (void)lightbar_out_apply();
     }
 }
 
@@ -227,8 +278,8 @@ static esp_err_t configure_chip(tps_ctx_t *c, int idx)
         return e;
     }
     s_configured[idx] = true;
-    ESP_LOGI(TAG, "%s configured: UC1=0x%04X (BRT_MODE=2, sloper 200 ms) LED_CURR=0x%03X", c->name,
-             (unsigned)LB_UC1_VALUE, (unsigned)TPS_CURR_CODE(s_current_code));
+    ESP_LOGI(TAG, "%s configured: UC1=0x%04X (BRT_MODE=2, SLOPE_SELECT=%d) LED_CURR=0x%03X", c->name,
+             (unsigned)LB_UC1_VALUE, (int)s_tune.slope, (unsigned)TPS_CURR_CODE(s_current_code));
     return ESP_OK;
 }
 
@@ -241,7 +292,9 @@ esp_err_t lightbar_out_apply(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint8_t lvl = s_target.on ? s_target.level : 0;
+    lb_target_t tgt = { 0 };
+    lightbar_out_get(&tgt);
+    uint8_t lvl = tgt.on ? tgt.level : 0;
     if (lvl > s_level_cap) {
         lvl = s_level_cap;
     }
@@ -253,10 +306,10 @@ esp_err_t lightbar_out_apply(void)
          * The stored CCT target is untouched and comes back when diag is off. */
         b.warm = (uint16_t)(((uint32_t)s_diag.warm_pct * 65535u) / 100u);
         b.cold = (uint16_t)(((uint32_t)s_diag.cold_pct * 65535u) / 100u);
-        b.mireds_used = s_target.mireds;
+        b.mireds_used = tgt.mireds;
         lvl = (s_diag.warm_pct || s_diag.cold_pct) ? 254 : 0;
     } else {
-        b = lb_mix(lvl, s_target.mireds);
+        b = lb_mix(lvl, tgt.mireds);
     }
 
     /* Smallest DISPLAY_BRT that still yields one DAC LSB at the current ceiling
@@ -270,9 +323,20 @@ esp_err_t lightbar_out_apply(void)
 
     esp_err_t first = ESP_OK;
     tps_bus_lock();
+    /* Re-check under the bus lock. The checks at the top ran before we waited
+     * for the lock; the monitor (or OTA) may have closed the gate and written
+     * DISPLAY_BRT=0 in the meantime, and a write from here would re-light the
+     * lamp behind its back. Whoever closes the gate changes the state first and
+     * takes this lock for its own BRT=0 write afterwards, so a gate seen open
+     * here is either still open or is followed by that write. */
+    if (s_inhibit || !safety_sm_gate_open()) {
+        tps_bus_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     int n = tps_bus_chip_count();
     for (int i = 0; i < n; i++) {
         tps_ctx_t *c = tps_bus_chip(i);
+        s_skipped[i] = !c->ack; /* not written now: re-applied once it answers again */
         if (!c->ack) {
             continue;
         }
@@ -302,28 +366,82 @@ esp_err_t lightbar_out_apply(void)
             }
         }
     }
+    /* Remember a failed write (still under the bus lock, so two tasks cannot
+     * overwrite each other's result). The monitor comes back with another
+     * apply() on its next pass (lightbar_out_retry_pending), so one bus glitch
+     * does not leave a channel dark or at a stale level until the next light
+     * command. */
+    if (first != ESP_OK) {
+        if (s_apply_fail_streak < 255) {
+            s_apply_fail_streak++;
+        }
+    } else {
+        s_apply_fail_streak = 0;
+    }
     tps_bus_unlock();
 
-    ESP_LOGD(TAG, "apply on=%d level=%u mireds=%u -> warm=%u cold=%u", s_target.on, lvl,
-             s_target.mireds, b.warm, b.cold);
+    ESP_LOGD(TAG, "apply on=%d level=%u mireds=%u -> warm=%u cold=%u", tgt.on, lvl,
+             tgt.mireds, b.warm, b.cold);
     return first;
 }
 
-void lightbar_out_emergency_off(void)
+/* DISPLAY_BRT=0 on both chips. The write is verified by read-back. A chip that
+ * answered the monitor's last poll gets up to 3 attempts. A chip that did not
+ * answer still gets one attempt: its "ack" flag is a one-sample snapshot, and
+ * the off write must not be skipped because of one missed read. Returns a bit
+ * mask of the answering chips whose write did not land (bit i = chip i).
+ * lightbar_out_hold_off() repeats all of this every second for as long as the
+ * gate stays closed or the outputs are inhibited. */
+static unsigned brt_zero_all(void)
 {
+    unsigned failed = 0;
     tps_bus_lock();
     int n = tps_bus_chip_count();
     for (int i = 0; i < n; i++) {
         tps_ctx_t *c = tps_bus_chip(i);
-        if (!c->ack) {
-            continue;
+        const int tries = c->ack ? 3 : 1;
+        uint16_t rb = 0;
+        esp_err_t e = ESP_FAIL;
+        for (int attempt = 0; attempt < tries && e != ESP_OK; attempt++) {
+            e = tps92390_set_brightness(c->d100, 0x0000, &rb);
         }
-        uint16_t rb;
-        if (tps92390_set_brightness(c->d100, 0x0000, &rb) != ESP_OK) {
-            ESP_LOGE(TAG, "%s emergency off write failed", c->name);
+        if (e != ESP_OK && c->ack) {
+            failed |= 1u << i;
         }
         s_brt_goal[i] = 0;
     }
     tps_bus_unlock();
+    return failed;
+}
+
+void lightbar_out_emergency_off(void)
+{
+    unsigned failed = brt_zero_all();
+    for (int i = 0; i < tps_bus_chip_count(); i++) {
+        if (failed & (1u << i)) {
+            ESP_LOGE(TAG, "%s emergency off write failed", tps_bus_chip(i)->name);
+        }
+    }
     ESP_LOGW(TAG, "emergency off: DISPLAY_BRT=0 on both channels");
+}
+
+void lightbar_out_hold_off(void)
+{
+    static unsigned s_hold_failed; /* only the monitor task calls this */
+    tps_bus_lock();
+    /* Decided under the bus lock: every apply() re-checks s_inhibit and the
+     * gate under this same lock, so a zero written here can never land after
+     * a write that was allowed to bring the light back. */
+    if (!s_inhibit && safety_sm_gate_open()) {
+        tps_bus_unlock();
+        s_hold_failed = 0;
+        return; /* the lamp is allowed to be on: nothing to hold */
+    }
+    unsigned failed = brt_zero_all(); /* takes the (recursive) bus lock again */
+    tps_bus_unlock();
+    if (failed != 0 && failed != s_hold_failed) {
+        ESP_LOGE(TAG, "outputs must be off but DISPLAY_BRT=0 is not confirmed (chip mask 0x%X) - retrying every second",
+                 failed);
+    }
+    s_hold_failed = failed;
 }

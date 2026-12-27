@@ -113,7 +113,8 @@ void app_main(void)
     rgb_status_init();
 
     /* SHT40 board-temperature sensor. A failure here is logged, NOT a rollback
-     * criterion: one bad I2C read at boot must not throw away a good image. */
+     * criterion: one bad I2C read at boot must not throw away a good image.
+     * Outputs remain allowed; the status LED blinks red until a temperature is read. */
     if (tps_bus_sht41_present()) {
         sht41_info_t si;
         char sens_reason[96];
@@ -129,10 +130,11 @@ void app_main(void)
                 ESP_LOGW(TAG, "SHT4x note: %s", sens_reason);
             }
         } else {
-            ESP_LOGE(TAG, "SHT4x selftest: FAIL (%s) - over-temperature protection degraded", sens_reason);
+            ESP_LOGE(TAG, "SHT4x selftest: FAIL (%s) - outputs remain allowed, status LED blinks red until board temp reads", sens_reason);
         }
     } else {
-        ESP_LOGW(TAG, "SHT4x did not ACK at 0x%02X (not fitted? bus issue?)", LB_ADDR_SHT41);
+        ESP_LOGW(TAG, "SHT4x did not ACK at 0x%02X (not fitted? bus issue?) - outputs remain allowed, status LED blinks red until board temp reads",
+                 LB_ADDR_SHT41);
     }
 
     /* At least one driver must answer, otherwise the image cannot drive a lamp. */
@@ -147,16 +149,24 @@ void app_main(void)
     solar_policy_start();
 
     /* Matter node + ColorTemperatureLight endpoint. Controller commands land
-     * in lightbar_out, which is gated by the safety state machine. */
-    lightbar_matter_start();
+     * in lightbar_out, which is gated by the safety state machine. A freshly
+     * flashed image whose Matter stack does not start must not be confirmed. */
+    if (!lightbar_matter_start()) {
+        ESP_LOGE(TAG, "Matter did not start");
+        boot_ok = false;
+    }
 
     /* Restore the last light target saved in NVS. Done AFTER the Matter node is
      * created because its boot-time attribute init posts its own values; the
      * restore then pushes ours back into the Matter data model so both agree. */
     safety_sm_restore_light_target();
 
-    /* Built-in web page: status, light control, firmware upload. */
-    web_ui_start();
+    /* Built-in web page: status, light control, firmware upload. Without it a
+     * new image could not be replaced over the network, so it counts as well. */
+    if (web_ui_start() != ESP_OK) {
+        ESP_LOGE(TAG, "web server did not start, or one of its routes is missing");
+        boot_ok = false;
+    }
 
     /* No stored Wi-Fi credentials -> raise the provisioning AP so the device can
      * be put on the network from a browser. */

@@ -30,6 +30,9 @@ int tps_bus_chip_count(void);
  * itself failed to come up; present reflects the last probe result. */
 i2c_master_dev_handle_t tps_bus_sht41(void);
 bool tps_bus_sht41_present(void);
+/* Probe the sensor address again and update the present flag (returns it).
+ * Call with the bus lock held. */
+bool tps_bus_sht41_reprobe(void);
 
 void tps_bus_lock(void);
 void tps_bus_unlock(void);

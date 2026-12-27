@@ -14,6 +14,10 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 void safety_sm_recorder_boot(void); /* records raw power-on state, then forces DISPLAY_BRT=0 */
 void safety_sm_start(void);         /* monitor + CLI tasks */
 
@@ -49,15 +53,17 @@ bool safety_sm_gate_open(void);
 enum {
     LB_ST_ARMED = 1u << 0,    /* state machine in ARM_OK (gate open) */
     LB_ST_CRCERR = 1u << 1,   /* boot CRCERR latch */
-    LB_ST_CRIT_NOW = 1u << 2, /* critical fault bits live in the last monitor sample */
+    LB_ST_CRIT_NOW = 1u << 2, /* critical fault bits live in the last monitor sample, or retry lockout */
     LB_ST_NO_CHIPS = 1u << 3, /* neither TPS92390 ACKs */
     LB_ST_OVERTEMP = 1u << 4, /* board over-temperature latch: outputs forced off */
     LB_ST_STRING_FAULT = 1u << 5, /* a string disabled by the driver, or a chip stuck in fault recovery */
+    LB_ST_NO_TEMP = 1u << 6,      /* board temp sensor missing or unreadable (outputs still allowed, overtemp degraded) */
 };
 uint32_t safety_sm_status_bits(void);
 
 /* Board temperature from the SHT40 next to the drivers (degC).
- * valid=false until the first successful measurement. */
+ * valid=false until the first successful measurement, and again while the
+ * temperature counts as lost (5 failed readings in a row, until 3 good ones). */
 float safety_sm_board_temp(bool *valid);
 
 /* True while the over-temperature latch is active (both outputs forced off). */
@@ -92,3 +98,29 @@ uint16_t safety_sm_fsm(int idx);
 /* Raw 1Eh AUTO_DETECT read at boot (strap resistors -> mode/address, string
  * count, boost and PWM frequency). 0 if the chip did not answer. */
 uint16_t safety_sm_autodetect(int idx);
+
+/* Task stack telemetry in bytes (0 = handle not captured yet). */
+typedef struct {
+    uint32_t total; /* allocated stack bytes */
+    uint32_t free;  /* current free stack bytes */
+    uint32_t min;   /* historical minimum free stack bytes since boot (HWM) */
+} lb_stack_info_t;
+
+typedef struct {
+    lb_stack_info_t lmon;   /* safety monitor task (4096 B) */
+    lb_stack_info_t lcli;   /* serial CLI task (4096 B) */
+    lb_stack_info_t solar;  /* sun-policy task (3072 B) */
+    lb_stack_info_t httpd;  /* HTTP server task (6144 B) */
+    lb_stack_info_t matter; /* CHIP/Matter task (CONFIG_CHIP_TASK_STACK_SIZE) */
+} lb_stacks_t;
+void safety_sm_stacks(lb_stacks_t *out);
+
+/* Per-preset brightness memory (0=sun, 1=read, 2=focus, 3=night; active=255 = manual).
+ * Persisted in NVS keys mem_sun / mem_read / mem_focus / mem_night / cur_pre. */
+void safety_sm_get_presets(uint8_t mem[4], uint8_t *active);
+void safety_sm_set_preset_mem(uint8_t idx, uint8_t level, bool set_active);
+void safety_sm_set_active_preset(uint8_t idx);
+
+#ifdef __cplusplus
+}
+#endif

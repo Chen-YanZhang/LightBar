@@ -26,6 +26,9 @@ float solar_policy_last_elevation(void);
  * ColorControl.ColorTemperatureMireds. Turns auto off and says so. */
 void solar_policy_note_manual_ct(void);
 
+/* FreeRTOS handle of the solar task (NULL if not started). */
+void *solar_policy_task_handle(void);
+
 #ifdef __cplusplus
 }
 #endif

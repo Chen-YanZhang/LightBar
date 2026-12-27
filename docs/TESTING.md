@@ -62,7 +62,8 @@ curl.exe -s -m 90 -X POST --data-binary "@firmware\build\lightbar.bin" http://19
 
 - 串口 CLI：`ota http://<pc>:8000/lightbar.bin`（后台任务，流式）；
 - Matter OTA Requestor（cluster 0x0019）已启用；HA 的 Matter 集成可在开发者模式下推送镜像（未在本轮验证）。
-- 新镜像启动后：`lb_mix`/`lb_solar` 自检 + 至少一颗驱动 ACK 才 `boot_ok`；否则 `lb_ota_mark_valid(false)`
+- 新镜像启动后：`lb_mix`/`lb_solar` 自检 + 至少一颗驱动 ACK + Matter 和 HTTP 服务器都启动成功才
+  `boot_ok`；否则 `lb_ota_mark_valid(false)`
   立即回滚。SHT4x 失败不算回滚条件。
 
 ### 版本规则
@@ -116,9 +117,10 @@ curl.exe -s -X POST -d "on=1&level=100&mireds=300" http://$BASE/api/light
 curl.exe -s -X POST -d "on=0" http://$BASE/api/light
 ```
 
-- 在 HA / Apple 里改亮度或色温（诊断开启时）不应把诊断踢掉；`/api/log` 出现
-  `light cmd ignored - diagnostic mode active`；
-- 在 HA 里关灯会退出诊断，`/api/status.diag.on=0` 且 `light.on=0`，`level/mireds` 不变；
+- 在 HA / Apple 里改开关、亮度或色温（诊断开启时）均会被拒绝，不应把诊断踢掉；`/api/log` 出现
+  `light cmd ignored - diagnostic mode active`（10 s 限频）；
+- HA 中可通过设备的 `Operating mode`（Mode Select）下拉框看到 `Diagnostic`，并可手动切回 `Normal` 退出诊断；
+- 网页 `POST /api/light` 带 `on=0` 或关闭诊断开关可退出诊断；
 - 正常（诊断关闭）时，HA 的开关/亮度/色温应正常生效，网页同步。
 
 ### 4.3 配对卡与随机窗口
@@ -174,7 +176,8 @@ nslookup lightbar-0609 192.168.1.1                                       # 仅�
 - **VINOCP/stuck**：高亮度/两路同时阶跃时可能出现 `driver=stuck`、`chips[].stuck=1`、
   `led STUCK` 日志；当前板属已知采样问题，降亮度或断电重启；
 - **INVSTRING / OUT4**：`hw.*.invstring=1`、`strings=3`、OUT4 不参与故障，属正常；
-- **SHT40**：`/api/status.temp_valid=1`；拔掉传感器不影响输出/回滚，但过温保护降级；
+- **SHT40**：`/api/status.temp_valid=1`；传感器读不到时不影响回滚，约 5 s 后 `temp_valid=0`、
+  状态灯红色闪烁（不受静默模式屏蔽），灯光仍可正常点亮（过温保护降级），读数恢复约 3 s 后自动恢复；
 - **状态灯**：正常白常亮；开"状态灯常亮"关闭（quiet）后正常时熄灭，故障/配对/启动等仍亮；
   亮度滑条 0=全灭（包括故障）。
 

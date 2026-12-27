@@ -1,5 +1,6 @@
 # LightBar sdkconfig.defaults - target esp32c6, 4MB flash
-# NOTE: keep this file pure ASCII (IDF 5.4 kconfgen reads it with system codepage).
+# NOTE: keep this file pure ASCII (kconfgen read it with the system codepage on
+# IDF 5.4; the project builds with IDF v6.1 now, see README.md).
 CONFIG_IDF_TARGET="esp32c6"
 
 # Flash layout (matches board: 4MB, DIO; 80M validated on old board)
@@ -20,10 +21,21 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 CONFIG_ESP_TASK_WDT_EN=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=5
+# The safety monitor subscribes itself to the task watchdog. If it stops feeding
+# it, the chip must restart instead of only printing a warning. A restart is the
+# safe state: boot forces DISPLAY_BRT=0 before anything else. Without this line
+# the IDF default is "print and carry on".
+CONFIG_ESP_TASK_WDT_PANIC=y
+# Only the monitor is watched. The idle task is taken out on purpose: with the
+# line above, any 5 s without idle time anywhere in the firmware (Wi-Fi retry
+# storm, commissioning crypto, boot) would restart the chip as well, and none of
+# that has been measured on this board. A monitor that cannot run cannot feed
+# either, so that case is still caught.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
 # Matter leaves ~1.7 MB of code in a 1.875 MB OTA slot on 4 MB flash (slots
-# cannot grow: 0x20000 head + 2*0x1E0000 = 0x400000). Optimize for size.
+# end at 0x3E0000; the last 128 KB of the flash are unused, see partitions.csv). Optimize for size.
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=y
 CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=n

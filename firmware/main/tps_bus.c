@@ -3,8 +3,9 @@
 // Owns the I2C bus (SDA GPIO22 / SCL GPIO21, 100 kHz), creates the two TPS92390
 // device handles at 0x3A/0x3B (plus 20 kHz slow probe handles) and records which
 // chips ACK. tps_bus_lock()/unlock() must wrap every access to the bus
-// (TPS92390 registers, SHT4x); it is a FreeRTOS mutex, not recursive. A failed
-// transfer triggers bus recovery (9 clock pulses) in bus_recover().
+// (TPS92390 registers, SHT4x); it is a recursive FreeRTOS mutex. bus_recover()
+// (9 clock pulses) runs once, in tps_bus_init(); a transfer that fails later
+// does not trigger it.
 //
 // PCB3_3: no INT/PG lines are used; everything is polled over I2C.
 // See docs/HARDWARE_COMPAT.md 2, docs/ARCHITECTURE.md, docs/CODE_MAP.md.
@@ -134,6 +135,14 @@ int tps_bus_chip_count(void) { return 2; }
 
 i2c_master_dev_handle_t tps_bus_sht41(void) { return s_sht41; }
 bool tps_bus_sht41_present(void) { return s_sht41_present; }
+
+bool tps_bus_sht41_reprobe(void)
+{
+    if (s_bus != NULL && s_sht41 != NULL) {
+        s_sht41_present = (i2c_master_probe(s_bus, LB_ADDR_SHT41, 200) == ESP_OK);
+    }
+    return s_sht41_present;
+}
 
 void tps_bus_lock(void)   { xSemaphoreTakeRecursive(s_mtx, portMAX_DELAY); }
 void tps_bus_unlock(void) { xSemaphoreGiveRecursive(s_mtx); }

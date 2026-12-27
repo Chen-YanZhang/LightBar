@@ -26,6 +26,8 @@
 #include <crypto/CHIPCryptoPAL.h>
 #include <esp_timer.h>
 #include <esp_random.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <platform/ESP32/NetworkCommissioningDriver.h>
 #include <platform/ESP32/ESP32Utils.h>
 #include <platform/PlatformManager.h>
@@ -36,9 +38,13 @@
 #include "lightbar_out.h"
 #include "lightbar_mix.h"
 #include "rgb_status.h"
+#include "safety_sm.h"
 #include "solar_policy.h"
 #include "evlog.h"
 #include "esp_matter_ota.h"
+#include <atomic>
+#include <app/clusters/color-control-server/codegen/color-control-server.h>
+#include <app/reporting/reporting.h>
 #include <setup_payload/SetupPayload.h>
 #include <setup_payload/ManualSetupPayloadGenerator.h>
 #include <setup_payload/QRCodeSetupPayloadGenerator.h>
@@ -60,13 +66,23 @@ static constexpr uint32_t CLUSTER_LEVEL_CONTROL = 0x0008;
  * Confirmed on hardware: boot init posts cluster 0x0008 / attr 0x0000. */
 static constexpr uint32_t ATTR_CURRENT_LEVEL = 0x0000;
 static constexpr uint32_t CLUSTER_COLOR_CONTROL = 0x0300;
+static constexpr uint32_t ATTR_REMAINING_TIME = 0x0002;
 static constexpr uint32_t ATTR_COLOR_TEMP_MIREDS = 0x0007;
+static constexpr uint32_t ATTR_COLOR_MODE = 0x0008;
+static constexpr uint32_t ATTR_ENHANCED_COLOR_MODE = 0x4001;
+static constexpr uint8_t COLOR_MODE_CT = 2;
 
 static bool s_on;
 static uint8_t s_level = 200;
 static uint16_t s_mireds = LB_CT_WARM_MIREDS;
 static uint16_t s_endpoint_id;
 static bool s_syncing;
+static std::atomic<bool> s_sync_scheduled{false};
+static bool s_ct_self_pending = false;
+static uint16_t s_ct_self_mireds = 0;
+static int64_t s_ct_self_deadline_us = 0;
+static bool s_pair_ours;      /* the open commissioning window is the one lb_matter_open_pairing_window() opened */
+static TaskHandle_t s_chip_task = nullptr;
 
 /* ---- Mode Select (0x0050): "Normal" / "Diagnostic" ------------------------
  * The only standard way to show the bench diagnostic mode in a Matter
@@ -115,23 +131,23 @@ static esp_err_t attribute_cb(attribute::callback_type_t type, uint16_t endpoint
     (void)priv_data;
 
     if (type == attribute::PRE_UPDATE) {
-        /* While diagnostic drive owns the outputs, ordinary controller traffic
-         * must not kick the bench mode out: Home Assistant / Apple Home write
-         * brightness and colour (Adaptive Lighting ramps, UI sync) as soon as
-         * the light state changes, and the old "any light command leaves
-         * diagnostic mode" rule turned diagnostic mode OFF within a second of
-         * enabling it. Only an explicit OFF is still honoured - it is the
-         * safety escape (HA/Apple "turn off" always works).
-         * Our own publishes run with s_syncing set and pass through. */
+        /* While diagnostic drive owns the outputs, ALL controller light writes
+         * (OnOff / LevelControl / ColorControl) are rejected so Home Assistant
+         * and Apple Home cannot take over the bench test. Mode Select (0x0050)
+         * remains writable so HAOS can display "Diagnostic" and explicitly
+         * switch back to "Normal". Our own publishes run with s_syncing set. */
         if (!s_syncing &&
             (cluster_id == CLUSTER_ON_OFF || cluster_id == CLUSTER_LEVEL_CONTROL ||
              cluster_id == CLUSTER_COLOR_CONTROL)) {
             lb_diag_drive_t d;
             lightbar_out_get_diag(&d);
-            bool explicit_off = (cluster_id == CLUSTER_ON_OFF && attribute_id == ATTR_ON_OFF && val != nullptr &&
-                                 val->get_storage_type() == ESP_MATTER_VAL_TYPE_BOOLEAN && !val->val.b);
-            if (d.on && !explicit_off) {
-                evlog("matter", "light cmd ignored - diagnostic mode active");
+            if (d.on) {
+                static uint32_t s_last_diag_ign_s;
+                uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+                if (s_last_diag_ign_s == 0 || now_s - s_last_diag_ign_s >= 10) {
+                    s_last_diag_ign_s = now_s ? now_s : 1;
+                    evlog("matter", "light cmd ignored - diagnostic mode active");
+                }
                 return ESP_ERR_INVALID_STATE;
             }
         }
@@ -164,22 +180,26 @@ static esp_err_t attribute_cb(attribute::callback_type_t type, uint16_t endpoint
 
     bool handled = false;
     bool ct_changed = false;
+    int f_on = -1, f_level = -1, f_mireds = -1;
     switch (cluster_id) {
     case CLUSTER_ON_OFF:
         if (attribute_id == ATTR_ON_OFF && val->get_storage_type() == ESP_MATTER_VAL_TYPE_BOOLEAN) {
             s_on = val->val.b;
+            f_on = val->val.b ? 1 : 0;
             handled = true;
         }
         break;
     case CLUSTER_LEVEL_CONTROL:
         if (attribute_id == ATTR_CURRENT_LEVEL && val->get_storage_type() == ESP_MATTER_VAL_TYPE_UINT8) {
             s_level = val->val.u8;
+            f_level = (int)val->val.u8;
             handled = true;
         }
         break;
     case CLUSTER_COLOR_CONTROL:
         if (attribute_id == ATTR_COLOR_TEMP_MIREDS && val->get_storage_type() == ESP_MATTER_VAL_TYPE_UINT16) {
             s_mireds = val->val.u16;
+            f_mireds = (int)val->val.u16;
             handled = true;
             ct_changed = true;
         }
@@ -198,36 +218,44 @@ static esp_err_t attribute_cb(attribute::callback_type_t type, uint16_t endpoint
     if (s_syncing) {
         return ESP_OK;
     }
-    if (ct_changed) {
-        /* A hand-set colour beats the sun curve until the user turns it back on. */
-        solar_policy_note_manual_ct();
+    if (ct_changed && s_ct_self_pending) {
+        bool ours = (val->val.u16 == s_ct_self_mireds) &&
+                    (esp_timer_get_time() <= s_ct_self_deadline_us);
+        s_ct_self_pending = false;
+        if (ours) {
+            /* Coalesce ColorMode, EnhancedColorMode, and RemainingTime into the
+             * same ReportData burst so Apple Home sees the full CT state. */
+            MatterReportingAttributeChangeCallback(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_MODE);
+            MatterReportingAttributeChangeCallback(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_ENHANCED_COLOR_MODE);
+            MatterReportingAttributeChangeCallback(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_REMAINING_TIME);
+            return ESP_OK;
+        }
     }
 
-    /* In diagnostic mode only an explicit OFF can reach here (PRE_UPDATE rejects
-     * the rest). It is the safety escape: exit diagnostic drive and turn the
-     * lamp off, but keep the stored target's brightness/colour instead of the
-     * synthetic values diagnostic mode had published to the data model. */
+    /* Defensive guard: PRE_UPDATE already rejects all light writes while
+     * diagnostic drive owns the outputs. Never touch s_target if active. */
     lb_diag_drive_t d;
     lightbar_out_get_diag(&d);
     if (d.on) {
-        lb_target_t cur = { 0 };
-        lightbar_out_get(&cur);
-        s_on = false;
-        s_level = cur.level;
-        s_mireds = cur.mireds;
-        ESP_LOGI(TAG, "off in diagnostic mode -> back to Normal (target %u/%u kept)", (unsigned)cur.level,
-                 (unsigned)cur.mireds);
-        evlog("matter", "off in diag -> Normal (target %u/%u kept)", (unsigned)cur.level, (unsigned)cur.mireds);
-        lightbar_out_set(false, cur.level, cur.mireds);
-        lightbar_out_set_diag(NULL);
         return ESP_OK;
     }
 
+    if (ct_changed) {
+        /* A hand-set colour beats the sun curve and clears the active web preset. */
+        solar_policy_note_manual_ct();
+        safety_sm_set_active_preset(255);
+    }
+
+    /* Apply only the attribute that was actually written; the shadow variables
+     * above are kept strictly for diagnostic readback (/api/status.matter) and
+     * must never overwrite unrelated fields of s_target. */
+    lightbar_out_set_fields(f_on, f_level, f_mireds);
+    lb_target_t cur = { 0 };
+    lightbar_out_get(&cur);
     ESP_LOGI(TAG, "attr ep=%u cluster=0x%04X attr=0x%04X -> on=%d level=%u mireds=%u", endpoint_id,
-             (unsigned)cluster_id, (unsigned)attribute_id, s_on, s_level, s_mireds);
+             (unsigned)cluster_id, (unsigned)attribute_id, (int)cur.on, (unsigned)cur.level, (unsigned)cur.mireds);
     evlog("matter", "cl=%04X attr=%04X -> on=%d lvl=%u mi=%u", (unsigned)cluster_id, (unsigned)attribute_id,
-          s_on, s_level, s_mireds);
-    lightbar_out_set(s_on, s_level, s_mireds);
+          (int)cur.on, (unsigned)cur.level, (unsigned)cur.mireds);
     return ESP_OK;
 }
 
@@ -243,6 +271,9 @@ static esp_err_t identify_cb(identification::callback_type_t type, uint16_t endp
 static void matter_event_cb(const chip::DeviceLayer::ChipDeviceEvent *event, intptr_t arg)
 {
     (void)arg;
+    if (s_chip_task == nullptr) {
+        s_chip_task = xTaskGetCurrentTaskHandle();
+    }
     using namespace chip::DeviceLayer::DeviceEventType;
     switch (event->Type) {
     case kCommissioningComplete:
@@ -254,7 +285,7 @@ static void matter_event_cb(const chip::DeviceLayer::ChipDeviceEvent *event, int
         evlog("matter", "fabric removed");
         break;
     case kCommissioningWindowOpened:
-        ESP_LOGI(TAG, "commissioning window opened (BLE pairing active)");
+        ESP_LOGI(TAG, "commissioning window opened (on-network pairing active, no BLE)");
         evlog("matter", "commissioning window opened");
         rgb_status_note_pairing(true);
         break;
@@ -262,6 +293,11 @@ static void matter_event_cb(const chip::DeviceLayer::ChipDeviceEvent *event, int
         ESP_LOGI(TAG, "commissioning window closed");
         evlog("matter", "commissioning window closed");
         rgb_status_note_pairing(false);
+        /* Our temporary code died with our window. Look at the real state: this
+         * event can be a late one for an older window while ours is open. */
+        if (!chip::Server::GetInstance().GetCommissioningWindowManager().IsCommissioningWindowOpen()) {
+            s_pair_ours = false;
+        }
         break;
     case kServerReady:
         evlog("matter", "server ready (fabrics=%u)", (unsigned)chip::Server::GetInstance().GetFabricTable().FabricCount());
@@ -291,22 +327,24 @@ static void matter_event_cb(const chip::DeviceLayer::ChipDeviceEvent *event, int
     }
 }
 
-void lightbar_matter_start(void)
+bool lightbar_matter_start(void)
 {
     node::config_t node_cfg;
     node_t *node = node::create(&node_cfg, attribute_cb, identify_cb);
     if (node == nullptr) {
         ESP_LOGE(TAG, "node create failed");
-        return;
+        return false;
     }
 
     color_temperature_light::config_t lcfg;
     lcfg.on_off.on_off = false;
-    /* Seed the Matter data model from what the lamp is actually doing: the NVS
-     * restore in safety_sm ran before this endpoint existed, so its sync call
-     * was a no-op and the shadows would otherwise stay at the compile-time
-     * default (level 200) while the lamp sits at the restored level. That is
-     * exactly how HA ended up showing 79 % for a 100 % lamp. */
+    /* Seed the attribute defaults and the shadows from the current light target.
+     * Mind the boot order: app_main calls lightbar_matter_start() BEFORE
+     * safety_sm_restore_light_target(), so the target read here is still the
+     * compile-time default (level 200), not the one saved in NVS. What really
+     * brings the data model in line with the restored target is the
+     * lb_matter_sync_target() call at the end of that restore (and the one in
+     * kServerReady) - without it HA showed 79 % for a 100 % lamp. */
     {
         lb_target_t boot_target;
         lightbar_out_get(&boot_target);
@@ -330,6 +368,7 @@ void lightbar_matter_start(void)
     lcfg.color_control_color_temperature.color_temperature_mireds = s_mireds;
     lcfg.color_control_color_temperature.color_temp_physical_min_mireds = LB_CT_COLD_MIREDS;
     lcfg.color_control_color_temperature.color_temp_physical_max_mireds = LB_CT_WARM_MIREDS;
+    lcfg.color_control_color_temperature.couple_color_temp_to_level_min_mireds = LB_CT_COLD_MIREDS;
     /* Power-on applies the StartUp* attribute and silently overrode our warm
      * default with the ctor default (250 mireds) - set it explicitly. */
     lcfg.color_control_color_temperature.start_up_color_temperature_mireds = s_mireds;
@@ -337,7 +376,7 @@ void lightbar_matter_start(void)
     endpoint_t *ep = color_temperature_light::create(node, &lcfg, 0, nullptr);
     if (ep == nullptr) {
         ESP_LOGE(TAG, "color_temperature_light endpoint create failed");
-        return;
+        return false;
     }
     s_endpoint_id = endpoint::get_id(ep);
     {
@@ -367,7 +406,7 @@ void lightbar_matter_start(void)
     esp_err_t e = esp_matter::start(matter_event_cb);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "esp_matter::start failed: %s", esp_err_to_name(e));
-        return;
+        return false;
     }
     ESP_LOGI(TAG, "Matter stack started; commissioning is IP/on-network (no BLE); onboarding payload follows");
 
@@ -388,6 +427,7 @@ void lightbar_matter_start(void)
         ESP_LOGI(TAG, "setup code: %s   (QR payload length %u)", manual, (unsigned)strlen(qr));
         ESP_LOGI(TAG, "setup QR: %s", qr);
     }
+    return true;
 }
 
 bool lb_matter_commissioned(void)
@@ -395,17 +435,37 @@ bool lb_matter_commissioned(void)
     return chip::Server::GetInstance().GetFabricTable().FabricCount() > 0;
 }
 
+/* The two functions below take the CHIP stack lock and then call
+ * attribute::update(), which takes it again. That is only safe while lock
+ * tracking is on (the inner call then answers ALREADY_TAKEN instead of
+ * blocking). It is on by default; refuse to build if it is ever switched off. */
+#if defined(CHIP_STACK_LOCK_TRACKING_ENABLED) && !CHIP_STACK_LOCK_TRACKING_ENABLED
+#error "app_matter.cpp nests the CHIP stack lock: CHIP stack lock tracking must stay enabled"
+#endif
+
 /* Push the current local target up to the Matter data model.
  *
  * The lamp has two front ends - this web console and any Matter controller - so
  * whichever one is written must be visible from the other. Matter -> device
  * already happens in attribute_cb(); this is the reverse direction, used after a
- * web request or a sun-curve update. Only differing attributes are written, so a
- * no-op call costs nothing and cannot ping-pong with the callback. */
-esp_err_t lb_matter_sync_target(void)
+ * web request or a sun-curve update. All three attributes are published every
+ * time (see below); attribute_cb() recognises these writes by s_syncing. */
+static esp_err_t sync_target_impl(void)
 {
-    if (s_endpoint_id == 0 || s_syncing) {
+    if (s_endpoint_id == 0) {
         return ESP_ERR_INVALID_STATE;
+    }
+    /* Hold the CHIP stack lock for the whole sequence (read the target, publish,
+     * realign the shadows). attribute::update() takes the same lock anyway;
+     * taking it here first means the Matter task cannot run a controller
+     * command in the middle. Before, such a command saw s_syncing set by
+     * another task, was taken for our own echo and dropped, and two tasks
+     * syncing at the same time made the second one give up. Nested use is fine:
+     * the lock reports ALREADY_TAKEN when this task holds it already (the
+     * Matter task in kServerReady, or a call from inside attribute_cb()). */
+    esp_matter::lock::ScopedChipStackLock stack_lock(portMAX_DELAY);
+    if (s_syncing) {
+        return ESP_ERR_INVALID_STATE; /* re-entered from our own publish */
     }
     {
         /* While diagnostic drive owns the outputs the controller must keep seeing
@@ -424,6 +484,11 @@ esp_err_t lb_matter_sync_target(void)
 
     esp_matter_attr_val_t val;
     bool ok = true;
+    /* Keep Mode Select aligned with Normal: CurrentMode is NONVOLATILE in
+     * esp_matter, so a reboot while in diagnostic mode would otherwise leave
+     * HAOS showing "Diagnostic" after the firmware exited it. */
+    val = esp_matter_uint8(LB_MODE_NORMAL);
+    (void)attribute::update(s_endpoint_id, CLUSTER_MODE_SELECT, ATTR_CURRENT_MODE, &val);
     /* Publish all three every time instead of trusting our shadows: the
      * attributes are NONVOLATILE, so on boot the Matter data model can hold a
      * value restored from its own NVS that differs from the target in OUR NVS
@@ -451,17 +516,48 @@ esp_err_t lb_matter_sync_target(void)
             ok = false;
         }
     }
-    {
-        /* NOTE: ColorTemperatureMireds is created by esp_matter from a plain
-         * uint16_t (create_color_temperature_mireds(cluster, uint16_t)), so it
-         * is NOT nullable - unlike CurrentLevel above. Writing it with the
-         * nullable wrapper is rejected by the type check and (because the
-         * result used to be ignored) left HA showing a stale colour. */
-        val = esp_matter_uint16(t.mireds);
-        esp_err_t e = attribute::update(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_TEMP_MIREDS, &val);
-        if (e != ESP_OK) {
-            ESP_LOGW(TAG, "publish CT %u failed: %s", (unsigned)t.mireds, esp_err_to_name(e));
-            ok = false;
+
+    /* Keep ColorMode and EnhancedColorMode aligned to ColorTemperatureMireds (2)
+     * in case legacy NVS persisted 1 (hue/sat). */
+    val = esp_matter_enum8(COLOR_MODE_CT);
+    (void)attribute::update(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_MODE, &val);
+    val = esp_matter_enum8(COLOR_MODE_CT);
+    (void)attribute::update(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_ENHANCED_COLOR_MODE, &val);
+
+    uint16_t target_mireds = t.mireds;
+    if (target_mireds < LB_CT_COLD_MIREDS) {
+        target_mireds = LB_CT_COLD_MIREDS;
+    } else if (target_mireds > LB_CT_WARM_MIREDS) {
+        target_mireds = LB_CT_WARM_MIREDS;
+    }
+
+    uint16_t cur_db_mireds = 0;
+    bool have_db_mireds = false;
+    if (attribute::get_val(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_TEMP_MIREDS, &val) == ESP_OK &&
+        val.get_storage_type() == ESP_MATTER_VAL_TYPE_UINT16) {
+        cur_db_mireds = val.val.u16;
+        have_db_mireds = true;
+    }
+
+    if (!have_db_mireds || cur_db_mireds != target_mireds) {
+        chip::app::Clusters::ColorControl::Commands::MoveToColorTemperature::DecodableType cmd{};
+        cmd.colorTemperatureMireds = target_mireds;
+        cmd.transitionTime = 0;
+        cmd.optionsMask.Set(chip::app::Clusters::ColorControl::OptionsBitmap::kExecuteIfOff);
+        cmd.optionsOverride.Set(chip::app::Clusters::ColorControl::OptionsBitmap::kExecuteIfOff);
+
+        s_ct_self_mireds = target_mireds;
+        s_ct_self_pending = true;
+        s_ct_self_deadline_us = esp_timer_get_time() + 500000;
+        auto st = ColorControlServer::Instance().moveToColorTempCommand(s_endpoint_id, cmd);
+        if (st != chip::Protocols::InteractionModel::Status::Success) {
+            s_ct_self_pending = false;
+            val = esp_matter_uint16(target_mireds);
+            esp_err_t e = attribute::update(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_TEMP_MIREDS, &val);
+            if (e != ESP_OK) {
+                ESP_LOGW(TAG, "publish CT %u failed: %s", (unsigned)target_mireds, esp_err_to_name(e));
+                ok = false;
+            }
         }
     }
 
@@ -479,11 +575,36 @@ esp_err_t lb_matter_sync_target(void)
         if (t.level != 0) {
             s_level = t.level;
         }
-        s_mireds = t.mireds;
+        s_mireds = target_mireds;
     }
 
     s_syncing = false;
     return ok ? ESP_OK : ESP_FAIL;
+}
+
+static void sync_target_work(intptr_t arg)
+{
+    (void)arg;
+    s_sync_scheduled.store(false);
+    (void)sync_target_impl();
+}
+
+esp_err_t lb_matter_sync_target(void)
+{
+    if (s_endpoint_id == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_chip_task != nullptr && xTaskGetCurrentTaskHandle() == s_chip_task) {
+        return sync_target_impl();
+    }
+    if (!s_sync_scheduled.exchange(true)) {
+        CHIP_ERROR err = chip::DeviceLayer::PlatformMgr().ScheduleWork(sync_target_work, 0);
+        if (err != CHIP_NO_ERROR) {
+            s_sync_scheduled.store(false);
+            return sync_target_impl();
+        }
+    }
+    return ESP_OK;
 }
 
 /* Diagnostic drive changed (web / CLI / Mode Select). Publish what the lamp is
@@ -491,7 +612,14 @@ esp_err_t lb_matter_sync_target(void)
  * Mode Select CurrentMode in step. While diagnostic drive is on the real CCT
  * target is untouched; when it goes off the real target is republished. */
 extern "C" void lb_matter_report_diag(void){
-    if (s_endpoint_id == 0 || s_syncing) {
+    if (s_endpoint_id == 0) {
+        return;
+    }
+    /* Same reason as in lb_matter_sync_target(): no controller command may be
+     * handled between s_syncing being set and cleared. */
+    esp_matter::lock::ScopedChipStackLock stack_lock(portMAX_DELAY);
+    s_ct_self_pending = false;
+    if (s_syncing) {
         return;
     }
     lb_diag_drive_t d;
@@ -500,11 +628,13 @@ extern "C" void lb_matter_report_diag(void){
     esp_matter_attr_val_t val = esp_matter_uint8(d.on ? LB_MODE_DIAG : LB_MODE_NORMAL);
     attribute::update(s_endpoint_id, CLUSTER_MODE_SELECT, ATTR_CURRENT_MODE, &val);
     if (d.on) {
+        lb_target_t cur = { 0 };
+        lightbar_out_get(&cur);
         bool on = (d.warm_pct > 0 || d.cold_pct > 0);
         unsigned mx = d.warm_pct > d.cold_pct ? d.warm_pct : d.cold_pct;
-        uint8_t level = on ? (uint8_t)((mx * 254u + 50u) / 100u) : s_level;
+        uint8_t level = on ? (uint8_t)((mx * 254u + 50u) / 100u) : cur.level;
         if (on && level == 0) level = 1;
-        uint16_t mireds = s_mireds;
+        uint16_t mireds = cur.mireds;
         if (on) { /* warm only -> 2700 K, cold only -> 5000 K, else by ratio */
             mireds = (uint16_t)(LB_CT_COLD_MIREDS + ((LB_CT_WARM_MIREDS - LB_CT_COLD_MIREDS) * (unsigned)d.warm_pct) / (d.warm_pct + d.cold_pct));
         }
@@ -515,7 +645,10 @@ extern "C" void lb_matter_report_diag(void){
         val = esp_matter_uint16(mireds);   /* CT mireds is NOT nullable, see sync above */
         attribute::update(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_TEMP_MIREDS, &val);
         s_syncing = false;
-        /* shadows deliberately NOT updated: s_on/s_level/s_mireds stay = real target */
+        /* Mind: the shadows s_on/s_level/s_mireds DO follow these writes -
+         * attribute_cb() copies the value before it looks at s_syncing. They
+         * are put back to the real target by the lb_matter_sync_target() that
+         * runs when diagnostic drive ends (only if all its publishes succeed). */
     } else {
         s_syncing = false;
         lb_matter_sync_target();
@@ -717,7 +850,6 @@ esp_err_t lb_matter_setup_code(char *manual, size_t manual_len, char *qr, size_t
 static char s_pair_manual[16];
 static char s_pair_qr[160];
 static uint32_t s_pair_deadline_s;
-static bool s_pair_ours;
 
 static esp_err_t build_payload(uint32_t passcode, uint16_t disc, char *manual, size_t manual_len, char *qr,
                                size_t qr_len)
@@ -777,12 +909,13 @@ extern "C" esp_err_t lb_matter_open_pairing_window(uint16_t seconds, char *manua
         return ESP_ERR_INVALID_STATE; /* not commissioned yet: setup code is the way in */
     }
 
-    /* 27-bit passcode inside the valid range, 12-bit discriminator, 16-byte salt. */
-    uint32_t rnd      = chip::Crypto::GetRandU32();
-    uint32_t passcode = 1u + (rnd % 99999997u);
-    if (passcode == 0 || passcode > 99999998u) {
-        passcode = 20202021u;
-    }
+    /* 27-bit passcode inside the valid range, 12-bit discriminator, 16-byte salt.
+     * The Matter spec also rules out a few trivial passcodes (all eight digits
+     * equal, 12345678, 87654321): draw again if one of those comes up. */
+    uint32_t passcode;
+    do {
+        passcode = 1u + (chip::Crypto::GetRandU32() % 99999997u);
+    } while ((passcode % 11111111u) == 0 || passcode == 12345678u || passcode == 87654321u);
     uint16_t disc = (uint16_t)(chip::Crypto::GetRandU32() & 0x0FFFu);
     uint8_t salt[16];
     for (size_t i = 0; i < sizeof(salt); i += 4) {
@@ -797,6 +930,14 @@ extern "C" esp_err_t lb_matter_open_pairing_window(uint16_t seconds, char *manua
         return ESP_FAIL;
     }
 
+    /* Build what the user will be shown BEFORE the window opens: a window that
+     * is open while its code cannot be displayed would block every other
+     * pairing attempt until it times out. */
+    if (build_payload(passcode, disc, manual, manual_len, qr, qr_len) != ESP_OK) {
+        ESP_LOGE(TAG, "pairing payload could not be built");
+        return ESP_FAIL;
+    }
+
     CHIP_ERROR err = mgr.OpenEnhancedCommissioningWindow(chip::System::Clock::Seconds32(seconds), disc, verifier,
                                                          iterations, chip::ByteSpan(salt, sizeof(salt)),
                                                          fabric->GetFabricIndex(), fabric->GetVendorId());
@@ -805,9 +946,6 @@ extern "C" esp_err_t lb_matter_open_pairing_window(uint16_t seconds, char *manua
         return ESP_FAIL;
     }
 
-    if (build_payload(passcode, disc, manual, manual_len, qr, qr_len) != ESP_OK) {
-        return ESP_FAIL;
-    }
     snprintf(s_pair_manual, sizeof(s_pair_manual), "%s", manual != nullptr ? manual : "");
     snprintf(s_pair_qr, sizeof(s_pair_qr), "%s", qr != nullptr ? qr : "");
     s_pair_deadline_s = (uint32_t)(esp_timer_get_time() / 1000000) + seconds;
@@ -827,6 +965,12 @@ extern "C" int lb_matter_pairing_state(uint32_t *remaining_s, int *ours)
     auto & mgr   = chip::Server::GetInstance().GetCommissioningWindowManager();
     bool open    = mgr.IsCommissioningWindowOpen();
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000);
+    if (s_pair_ours && now > s_pair_deadline_s) {
+        /* Our own window has run out of time, so whatever is open now was
+         * opened by somebody else and its code is not ours to show. (">": the
+         * deadline is in whole seconds, the stack may close up to 1 s later.) */
+        s_pair_ours = false;
+    }
     if (ours != nullptr) {
         *ours = 0;
     }
@@ -903,4 +1047,27 @@ extern "C" void lb_matter_get_model(bool *on, uint8_t *level, uint16_t *mireds)
         (val.type == ESP_MATTER_VAL_TYPE_UINT16 || val.type == ESP_MATTER_VAL_TYPE_NULLABLE_UINT16)) {
         *mireds = val.val.u16;
     }
+}
+
+extern "C" void lb_matter_get_color_modes(uint8_t *cm, uint8_t *ecm)
+{
+    if (s_endpoint_id == 0) {
+        return;
+    }
+    esp_matter_attr_val_t val;
+    if (cm != nullptr &&
+        attribute::get_val(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_COLOR_MODE, &val) == ESP_OK &&
+        val.get_storage_type() == ESP_MATTER_VAL_TYPE_UINT8) {
+        *cm = val.val.u8;
+    }
+    if (ecm != nullptr &&
+        attribute::get_val(s_endpoint_id, CLUSTER_COLOR_CONTROL, ATTR_ENHANCED_COLOR_MODE, &val) == ESP_OK &&
+        val.get_storage_type() == ESP_MATTER_VAL_TYPE_UINT8) {
+        *ecm = val.val.u8;
+    }
+}
+
+extern "C" void *lb_matter_task_handle(void)
+{
+    return (void *)s_chip_task;
 }

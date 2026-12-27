@@ -6,8 +6,10 @@
 // at I2C address 0x44 (AD1F ordering code; there is no address pin). All bus
 // access is serialised by the caller's tps_bus lock.
 //
-// Board limit: a missing/failing sensor only degrades over-temperature
-// protection (boot logs a warning, does not roll back). See docs/HARDWARE_COMPAT.md 10.
+// A missing/failing sensor does not roll back an OTA image (boot only logs
+// it). Outputs remain allowed so the lamp stays usable, while the safety
+// monitor marks temp_valid=false and blinks the status LED red until a board
+// temperature can be read again (safety_sm.c thermal_poll). See docs/HARDWARE_COMPAT.md 10.
 // See docs/CODE_MAP.md.
 
 #include "sht41.h"
@@ -17,7 +19,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#define XFER_TIMEOUT_MS 1000
+/* One transaction with the sensor takes well under 1 ms at 100 kHz (it does not
+ * clock-stretch). 100 ms is the bound the TPS92390 driver uses as well. With
+ * 1000 ms a hung bus kept the caller - and the bus lock it holds - busy for
+ * seconds, and the safety monitor is watched by a watchdog that restarts. */
+#define XFER_TIMEOUT_MS 100
 #define MEAS_WAIT_MS    10 /* tMEAS,h max 8.3 ms (datasheet Table 6) */
 #define RESET_WAIT_MS   2  /* tSR max 1 ms */
 #define SER_WAIT_MS     2  /* 0x89: measured - no wait => NACK, 2 ms => OK */

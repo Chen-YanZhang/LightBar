@@ -1,7 +1,7 @@
 // solar_policy.c - sun-following CCT policy task (see solar_policy.h).
 //
 // Runs every 60 s. Only when auto is enabled and lb_time_valid() does it compute
-// sun elevation -> mireds and call lightbar_out_set(t.on, t.level, mireds)
+// sun elevation -> mireds and call lightbar_out_set_mireds(mireds)
 // followed by lb_matter_sync_target(). It never changes on/level. A manual CCT
 // write (Matter/web/CLI) calls solar_policy_note_manual_ct() to switch auto off.
 // Time is SNTP-based; without network the last valid clock is used.
@@ -48,11 +48,9 @@ static void policy_step(bool force)
     if (!force && m == s_last_mireds) {
         return;
     }
-    lb_target_t t;
-    lightbar_out_get(&t);
     /* Only the colour changes; on/level stay exactly as the controller left them. */
     evlog("sun", "elev=%.1f -> %u mireds", elev, (unsigned)m);
-    lightbar_out_set(t.on, t.level, m);
+    lightbar_out_set_mireds(m);
     /* The sun curve is a third writer besides the web page and Matter; publish it
      * so a controller sees the colour move with the daylight. */
     (void)lb_matter_sync_target();
@@ -125,4 +123,9 @@ void solar_policy_note_manual_ct(void)
         s_auto = false;
         ESP_LOGI(TAG, "controller set colour temperature by hand -> auto CCT off");
     }
+}
+
+void *solar_policy_task_handle(void)
+{
+    return (void *)s_task;
 }

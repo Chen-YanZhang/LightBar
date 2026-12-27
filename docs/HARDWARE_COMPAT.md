@@ -20,8 +20,8 @@
 | MODE 电阻硬接（已返修为 **Hybrid** 调光） | 固件不能切调光模式，只能按当前模式写寄存器 | 亮度统一走 `DISPLAY_BRT`（BRT_MODE=2，200 ms sloper）；`LED_CURR_CONFIG` 只作每串电流上限；启动时读 `1Eh` 校验 MODE_SEL（期望 5/1） | `lightbar_out.c`、`app_main.c` 的指纹日志 |
 | `ISET` 固定、每颗驱动 3 串 × 150 mA | 电流上限不可超过 150 mA/串；满载热与输入电流受硬件限制 | `LB_CODE_DEFAULT/MAX=3840`（约 150 mA）；`LED_CURR_CONFIG` 只配置一次；网页可降电流上限（80/100/130/150 mA） | `board_pins.h`、`lightbar_out.c`、`web_ui.c` |
 | 只有 **1 颗 WS2812C**（3.3 V，GPIO15） | 不能显示文字/矩阵，只能表达颜色语言 | `CONFIG_LB_WS2812_COUNT=1`；固定颜色语义（见 `rgb_status.c`）+ 亮度/静默开关 | `rgb_status.c`, `ws2812.c` |
-| SHT40 为 **AD1F（0x44）** 版本 | 地址固定 0x44，无 ADDR 引脚可切 | 组件名沿用历史 `sht41`，支持 SHT4x 全家桶；`LB_ADDR_SHT41 0x44` 是唯一地址；传感器失败只降级超温保护，不触发回滚 | `components/sht41/`, `tps_bus.c`, `board_pins.h` |
-| **4 MB Flash**，OTA 槽 1.875 MB/个 | app 已占约 95%，加蓝牙实测 2.25 MB 装不下；分区表已满；OTA 不改分区表 | 关闭蓝牙，配对只走 IP/on-network；`CONFIG_COMPILER_OPTIMIZATION_SIZE`；嵌入式网页未压缩（后续可 gzip 省约 57 KB）；NVS 64 KB 与 Matter 共用 | `partitions.csv`, `sdkconfig.defaults`, `app_matter.cpp` |
+| SHT40 为 **AD1F（0x44）** 版本 | 地址固定 0x44，无 ADDR 引脚可切 | 组件名沿用历史 `sht41`，支持 SHT4x 全家桶；`LB_ADDR_SHT41 0x44` 是唯一地址；传感器失败不触发回滚，读不到板温期间灯光照常可点亮，但 `temp_valid=0` 且状态灯红色闪烁（过温保护降级） | `components/sht41/`, `tps_bus.c`, `board_pins.h` |
+| **4 MB Flash**，OTA 槽 1.875 MB/个 | app 已占约 95%，加蓝牙实测 2.25 MB 装不下；分区表末尾还空着 128 KB（见第 11 节）；OTA 不改分区表 | 关闭蓝牙，配对只走 IP/on-network；`CONFIG_COMPILER_OPTIMIZATION_SIZE`；嵌入式网页未压缩（后续可 gzip 省约 57 KB）；NVS 64 KB 与 Matter 共用 | `partitions.csv`, `sdkconfig.defaults`, `app_matter.cpp` |
 | 原生 **USB-Serial-JTAG** 是唯一烧录/串口口；UART0 未引出 | 没有独立 UART 排针；CLI 只能经 USB CDC | `idf.py -p COM4` / 串口监视走 USB-JTAG；CLI 提示符 `lb>` | `safety_sm.c: console_task` |
 | 驱动由 VBUS 供电，**寄存器跨 MCU 复位保持** | 热复位后驱动还在上次配置；必须防止一上电就按旧值点亮 | `safety_sm_recorder_boot()` 先记录原始状态并**立即写 DISPLAY_BRT=0**；每秒检查 `USER_CONFIG1` 指纹，掉配置（POR/brownout）自动重配 | `safety_sm.c`、`lightbar_out.c` |
 | PD 首次上电偶发无反应 | 可能与 CH224K 协商时序/3.3 V 启动重叠有关（未最终定论） | 固件不做特殊处理；上电失败时拔插 VBUS 重试 | — |
@@ -33,7 +33,7 @@
 数据手册（SNVSBY7 §7.4.9）明确：`ALL_LED_FAULT`（FSM `0x13`）锁存状态**只能靠拉低 EN 退出**；
 `§7.4.2` 还要求 EN 低至少约 400 ms 才能完成放电。当前把 EN 接到 VDD33，等价于：
 
-- 软件无法关断芯片；`safety_sm` 的 `ARM_OK / DISARMED / NOCHIPS / BLOCKED_CRCERR` 是**软件门禁**：
+- 软件无法关断芯片；`safety_sm` 的 `ARM_OK / DISARMED / NOCHIPS / BLOCKED_CRCERR / FAULT_LOCKOUT` 是**软件门禁**：
   关闸时把 `DISPLAY_BRT` 写 0，但芯片本身仍带电、寄存器仍在、boost 仍使能（空载时还会发热）；
 - 所有 `ALL_LED_FAULT`、LED 串 open/short 的"锁存/禁用直到 power cycle"都不能靠软件清除；
 - 无灯串或故障时 boost 可能一直顶着空载高压，电流/温度影响见历史实测；
@@ -120,7 +120,7 @@
 
 - 只有 GPIO15 上的一颗（`CONFIG_LB_WS2812_COUNT=1`），不是灯带/矩阵；
 - 颜色语义固定，见 `rgb_status.c` 顶部列表与网页「说明」页：白常亮=正常运行（静默模式关闭时）、
-  白闪=有串被禁用/驱动 stuck、蓝闪=配对窗口、红闪=严重故障、紫闪=过温、琥珀=CRCERR、
+  白闪=有串被禁用/驱动 stuck、蓝闪=配对窗口、红闪=严重故障/重试锁定或测不到板温、紫闪=过温、琥珀=CRCERR、
   洋红=两颗驱动都无 ACK、暗青=启动/未开闸；
 - 静默模式（`quiet`）只熄灭"白色常亮"；其余事件照常显示；亮度 0 会全局熄灭（含故障）。
 
@@ -129,13 +129,16 @@
 - 板上 SHT40 的型号后缀决定 I²C 地址（AD1F = 0x44；AD2F = 0x45）；当前板是 0x44，固件把
   `LB_ADDR_SHT41` 硬编码为 0x44（`board_pins.h`），代码里没有自动探测；
 - 组件名 `sht41` 是历史命名，实际实现兼容 SHT40/41/45（命令集相同，见 `components/sht41/sht41.h`）；
-- SHT4x 校验失败/缺失时：启动日志报错，过温保护降级，但**不会**让 OTA 回滚（避免因一个坏读数
-  丢掉好固件）；过温阈值默认 80 °C 触发、68 °C 持续 3 s 恢复（CLI `ot` 可改，非持久化）。
+- SHT4x 校验失败/缺失时：启动日志报错，但**不会**让 OTA 回滚（避免因一个坏读数丢掉好固件）；
+  连续 5 次读不到板温后将 `temp_valid` 置 0 并置位 `LB_ST_NO_TEMP`（状态灯红色闪烁，不受静默模式屏蔽），
+  但两路输出保持允许（过温保护降级）；连续 3 次读到后恢复；上电没应答的传感器每秒重新探测一次；
+- 过温阈值默认 80 °C 触发、68 °C 持续 3 s 恢复（CLI `ot` 可改，非持久化）。
 
 ### 11. 4 MB Flash、无蓝牙、分区约束
 
 - `partitions.csv`：`nvs` 64 KB、`nvs_keys` 4 KB、`otadata` 8 KB、`phy_init` 4 KB、`fctry` 12 KB、
-  `ota_0`/`ota_1` 各 `0x1E0000`（1.875 MB），合计正好 4 MB；
+  `ota_0`/`ota_1` 各 `0x1E0000`（1.875 MB），到 `0x3E0000` 为止；Flash 末尾还有 `0x20000`（128 KB）
+  没有分配（每个槽可以改成 `0x1F0000`，多 64 KB，但改分区表要用串口重烧）；
 - 当前 app 二进制约 1.87 MB（约 95.2%）；再加功能前先看 `firmware/build/lightbar.bin` 大小；
 - 曾尝试开启 `CONFIG_BT_ENABLED` + `CONFIG_ENABLE_CHIPOBLE`：镜像到约 2.25 MB，超过 OTA 槽，
   且当时 4 MB 分区无法调整 app 槽，所以最终**放弃蓝牙**；配对码的 rendezvous 声明为

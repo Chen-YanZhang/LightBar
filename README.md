@@ -29,6 +29,7 @@
 - [docs/CODE_MAP.md](docs/CODE_MAP.md) — 逐文件职责与修改指南
 - [docs/HTTP_API.md](docs/HTTP_API.md) — HTTP 接口与字段语义
 - [docs/TESTING.md](docs/TESTING.md) — 构建/OTA/真机验证配方
+- [docs/AMOLED_UI_SPEC.md](docs/AMOLED_UI_SPEC.md) — 下一代集成 3.19" AMOLED 屏（262×928）的 UI 与功能设计规格
 - [CHANGELOG.md](CHANGELOG.md) — 逐版本变更
 
 ## 硬件
@@ -43,7 +44,7 @@
 | 状态灯 | WS2812C，DIN = IO15 |
 
 引脚定义见 [`firmware/main/board_pins.h`](firmware/main/board_pins.h)。当前板只使用其中一部分：
-EN/PWM 硬接、INT/PG/UVLO/VBUS-ADC 未接；带 `CONFIG_LB_REV_NEW` 的引脚宏是后续硬件预留，当前板必须
+EN 硬接 VDD33、PWM 硬接 GND、INT/PG/UVLO/VBUS-ADC 未接；带 `CONFIG_LB_REV_NEW` 的引脚宏是后续硬件预留，当前板必须
 保持 `CONFIG_LB_REV_NEW=n`。
 
 > ⚠️ **当前硬件已知限制（不是固件 bug）**：EN 硬接导致 `ALL_LED_FAULT` 锁存/串禁用只能断电清除；
@@ -113,7 +114,7 @@ idf.py build
 | `CONFIG_LB_WS2812_ENABLE` | y | 单颗 WS2812 状态灯 |
 | `CONFIG_LB_SUN_LAT` / `LB_SUN_LON` | 47.0 / 8.0 | 日光跟随经纬度（x10） |
 
-`idf.py menuconfig` → `LightBar Configuration`。更多说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+`idf.py menuconfig` → `LightBar`。更多说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 烧录与升级
 
@@ -218,7 +219,8 @@ idf.py -p COM4 monitor
    不要把它当作供应链级安全。
 3. **`/update` 接口没有密码**，网页控制台与 OTA 均为明文 HTTP、无鉴权、无 TLS。
    设备所在局域网内任何人都能控制灯具或刷入固件。请勿部署在不可信网络。
-4. 配网热点 `LightBar-ES-XXXX` 是**开放网络**（仅在配网期间存在）；配网后 AP 关闭，
+4. 配网热点 `LightBar-ES-XXXX` 是**开放网络**。它在两种情况下出现：首次配网；已有 Wi-Fi 凭据但开机
+   45 秒内连不上路由器（这样在家里 Wi-Fi 故障或改名后，不用恢复出厂就能重新填写账号密码）。连上路由器后 AP 关闭，
    设备只留在 Wi-Fi 局域网中。仍有路由器的访客网络/隔离、IPv6 入站等边界问题。
 5. 固件无蓝牙；没有 secure boot / 镜像签名（仅 esp_ota 校验与启动失败回滚）。
 

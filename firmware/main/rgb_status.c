@@ -4,7 +4,10 @@
 // page "说明" tab documents exactly this list):
 //   magenta  solid  neither TPS92390 ACKs (bus dead / chips unpowered)
 //   purple   blink  board over-temperature, outputs forced off
-//   red      blink  live critical fault in the last monitor sample
+//   red      blink  live critical fault in the last monitor sample, the
+//                   lockout after 5 automatic retries (FAULT_LOCKOUT), or
+//                   board temperature sensor missing/unreadable (LB_ST_NO_TEMP,
+//                   outputs remain allowed with overtemp degraded)
 //   amber    solid  blocked by boot CRCERR
 //   white    solid  ARM_OK, output gate open (normal running)
 //   white    blink  running, but >=1 LED string disabled by the driver (open/short)
@@ -100,6 +103,8 @@ void rgb_status_poll(void)
         r = 255; blink = true; /* red blink: live fault */
     } else if (st & LB_ST_CRCERR) {
         r = 255; g = 140; /* amber */
+    } else if (st & LB_ST_NO_TEMP) {
+        r = 255; blink = true; /* red blink: board temperature unreadable (overtemp degraded) */
     } else if (st & LB_ST_ARMED) {
         if (s_quiet && !(st & LB_ST_STRING_FAULT)) {
             /* quiet mode: "running normally" says nothing, stay dark. The
